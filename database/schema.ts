@@ -1,7 +1,8 @@
 import { database } from "./db-services"
 
 export function createTables() {
-  database.execute(`CREATE TABLE IF NOT EXIST USERS (
+  database.execute(`
+    CREATE TABLE IF NOT EXISTS USERS (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         email TEXT NOT NULL UNIQUE
