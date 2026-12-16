@@ -1,5 +1,6 @@
 import { FC, useCallback, useEffect, useMemo, useState } from "react"
 import { Pressable, ScrollView, TextInput, TextStyle, View, ViewStyle } from "react-native"
+import { GoogleSignin } from "@react-native-google-signin/google-signin"
 
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
@@ -7,7 +8,12 @@ import { useAppTheme } from "@/theme/context"
 import { $styles } from "@/theme/styles"
 import type { ThemedStyle } from "@/theme/types"
 import { useSafeAreaInsetsStyle } from "@/utils/useSafeAreaInsetsStyle"
-import { createTables } from "database/schema"
+import {
+  backupDatabaseToDrive,
+  configureGoogleSignIn,
+  signInWithGoogle,
+  signOutGoogle,
+} from "database/googleBackup"
 import {
   AccountRecord,
   AccountSummary,
@@ -21,6 +27,9 @@ import {
   getSingleAccountSummary,
   upsertUser,
 } from "database/queries"
+import { createTables } from "database/schema"
+
+const WEB_CLIENT_ID = "348989619972-vpoaq4sotma5t7hqhoi5t5918501ctrn.apps.googleusercontent.com"
 
 const EMPTY_SUMMARY: AccountSummary = {
   total_debit_cents: 0,
@@ -35,11 +44,10 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
   const { themed, theme } = useAppTheme()
   const $bottomInsets = useSafeAreaInsetsStyle(["bottom"])
 
-  // Auth / active user state (starts logged out)
-  const [name, setName] = useState("")
-  const [email, setEmail] = useState("")
+  // Active signed-in user state
   const [userId, setUserId] = useState<number | undefined>(undefined)
   const [activeUserLabel, setActiveUserLabel] = useState("")
+  const [isBackingUp, setIsBackingUp] = useState(false)
 
   // Accounts & selected account state
   const [accounts, setAccounts] = useState<AccountRecord[]>([])
@@ -96,24 +104,49 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     [selectedAccountId, summaryMode],
   )
 
+  const triggerAutoBackup = useCallback(async () => {
+    try {
+      setIsBackingUp(true)
+      await backupDatabaseToDrive()
+      setStatusMessage("Backed up to Google Drive")
+    } catch (err) {
+      console.log("Auto backup error:", err)
+      setStatusMessage("Saved locally (Drive backup pending)")
+    } finally {
+      setIsBackingUp(false)
+    }
+  }, [])
+
+  // 1. Initialize SQLite + check if Google user is already signed in
   useEffect(() => {
     let mounted = true
     const init = async () => {
       try {
+        configureGoogleSignIn(WEB_CLIENT_ID)
         await createTables()
-      } catch (err) {
-        console.log("DB init error:", err)
-        if (mounted) {
-          setStatusMessage("Failed to initialize database")
+
+        const silentRes = await GoogleSignin.signInSilently()
+        const googleUser = silentRes.data?.user
+        if (mounted && googleUser?.email) {
+          const cleanName = googleUser.name || googleUser.email.split("@")[0]
+          const id = await upsertUser(cleanName, googleUser.email)
+          if (id) {
+            setUserId(id)
+            setActiveUserLabel(`${cleanName} (${googleUser.email})`)
+            await loadLedgerForUser(id)
+          }
         }
+      } catch (err) {
+        console.log("Init / silent sign-in skipped:", err)
       }
     }
     init()
     return () => {
       mounted = false
     }
-  }, [])
+  }, [loadLedgerForUser])
 
+  // Refresh entries & summary when switching selected account or Single/Multiple mode
   useEffect(() => {
     if (!userId) return
     loadLedgerForUser(userId, selectedAccountId, summaryMode).catch((err) => {
@@ -126,36 +159,35 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     [accounts, selectedAccountId],
   )
 
-  const handleLogin = async () => {
-    const cleanName = name.trim()
-    const cleanEmail = email.trim().toLowerCase()
-
-    if (!cleanName || !cleanEmail) {
-      setStatusMessage("Enter both name and email to sign in")
-      return
-    }
-
+  // 2. Sign in with Google (auto-fills name & email into SQLite + triggers Drive backup)
+  const handleGoogleLogin = async () => {
     try {
-      const id = await upsertUser(cleanName, cleanEmail)
+      setStatusMessage("Signing in with Google...")
+      const { name: googleName, email: googleEmail } = await signInWithGoogle()
+      const id = await upsertUser(googleName, googleEmail)
       if (!id) {
-        setStatusMessage("Could not sign in")
+        setStatusMessage("Could not save Google user locally")
         return
       }
       setUserId(id)
-      setActiveUserLabel(`${cleanName} (${cleanEmail})`)
-      setStatusMessage(`Signed in as ${cleanEmail}`)
-      await loadLedgerForUser(id, undefined, summaryMode)
+      setActiveUserLabel(`${googleName} (${googleEmail})`)
+      await loadLedgerForUser(id)
+      // await triggerAutoBackup()
     } catch (err) {
-      console.log("Login error:", err)
-      setStatusMessage("Sign in failed")
+      console.log("Google login error:", err)
+      setStatusMessage("Google Sign-In failed")
     }
   }
 
-  const handleLogout = () => {
+  // 3. Logout so another Google account can sign in
+  const handleLogout = async () => {
+    try {
+      await signOutGoogle()
+    } catch (err) {
+      console.log("Sign out warning:", err)
+    }
     setUserId(undefined)
     setActiveUserLabel("")
-    setName("")
-    setEmail("")
     setAccounts([])
     setSelectedAccountId(undefined)
     setNewAccountName("")
@@ -163,7 +195,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     setAmountText("")
     setDescription("")
     setSummary(EMPTY_SUMMARY)
-    setStatusMessage("Logged out. Enter credentials for an account.")
+    setStatusMessage("Signed out")
   }
 
   const handleCreateAccount = async () => {
@@ -186,7 +218,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
       }
       setNewAccountName("")
       await loadLedgerForUser(userId, accId, summaryMode)
-      setStatusMessage(`Created account "${cleanAccountName}"`)
+      await triggerAutoBackup()
     } catch (err) {
       console.log("Create account error:", err)
       setStatusMessage("Could not create account")
@@ -217,14 +249,14 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
       setAmountText("")
       setDescription("")
       await loadLedgerForUser(userId, selectedAccountId, summaryMode)
-      setStatusMessage(`Saved ${entryType} of ${parsedAmount.toFixed(2)}`)
+      await triggerAutoBackup()
     } catch (err) {
       console.log("Add entry error:", err)
       setStatusMessage("Could not save entry")
     }
   }
 
-  // LOGIN SCREEN WHEN LOGGED OUT
+  // LOGGED-OUT VIEW: Google Sign-In only (no typing email/name)
   if (!userId) {
     return (
       <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
@@ -232,9 +264,9 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           contentContainerStyle={[themed($scrollContent), $bottomInsets]}
           keyboardShouldPersistTaps="handled"
         >
-          <Text text="Sign In" preset="heading" style={themed($title)} />
+          <Text text="Account Ledger" preset="heading" style={themed($title)} />
           <Text
-            text="Enter your name and email to open your accounts."
+            text="Sign in with Google to load your accounts and enable automatic Drive backup."
             size="sm"
             style={themed($mutedText)}
           />
@@ -244,25 +276,8 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           ) : null}
 
           <View style={themed($card)}>
-            <Text text="Account Details" preset="bold" size="sm" style={themed($sectionLabel)} />
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="Full name"
-              placeholderTextColor={theme.colors.textDim}
-              style={themed($input)}
-            />
-            <TextInput
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email address"
-              placeholderTextColor={theme.colors.textDim}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              style={themed($input)}
-            />
-            <Pressable onPress={handleLogin} style={themed($primaryButton)}>
-              <Text text="Continue" size="sm" style={themed($primaryButtonText)} />
+            <Pressable onPress={handleGoogleLogin} style={themed($primaryButton)}>
+              <Text text="Continue with Google" size="sm" style={themed($primaryButtonText)} />
             </Pressable>
           </View>
         </ScrollView>
@@ -270,7 +285,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     )
   }
 
-  // ACCOUNT LEDGER SCREEN WHEN LOGGED IN
+  // LOGGED-IN VIEW: Ledger + Auto Backup status + Logout
   return (
     <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
       <ScrollView
@@ -287,7 +302,9 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           </Pressable>
         </View>
 
-        {statusMessage ? (
+        {isBackingUp ? (
+          <Text text="Backing up to Google Drive..." size="xs" style={themed($statusText)} />
+        ) : statusMessage ? (
           <Text text={statusMessage} size="xs" style={themed($statusText)} />
         ) : null}
 
@@ -457,9 +474,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
                   </View>
                   <Text
                     text={
-                      creditVal > 0
-                        ? `+${creditVal.toFixed(2)} CR`
-                        : `-${debitVal.toFixed(2)} DR`
+                      creditVal > 0 ? `+${creditVal.toFixed(2)} CR` : `-${debitVal.toFixed(2)} DR`
                     }
                     preset="bold"
                     size="sm"
