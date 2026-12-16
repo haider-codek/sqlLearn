@@ -1,4 +1,4 @@
-import { FC, useEffect, useMemo, useState } from "react"
+import { FC, useCallback, useEffect, useMemo, useState } from "react"
 import { Pressable, ScrollView, TextInput, TextStyle, View, ViewStyle } from "react-native"
 
 import { Screen } from "@/components/Screen"
@@ -13,15 +13,19 @@ import {
   AccountSummary,
   addAccount,
   addEntry,
-  addUser,
   EntryRecord,
+  fromCents,
   getAccountsByUser,
   getEntriesByAccount,
   getMultipleAccountsSummary,
   getSingleAccountSummary,
+  upsertUser,
 } from "database/queries"
 
 const EMPTY_SUMMARY: AccountSummary = {
+  total_debit_cents: 0,
+  total_credit_cents: 0,
+  active_balance_cents: 0,
   total_debit: 0,
   total_credit: 0,
   active_balance: 0,
@@ -31,10 +35,11 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
   const { themed, theme } = useAppTheme()
   const $bottomInsets = useSafeAreaInsetsStyle(["bottom"])
 
-  // User state
-  const [name, setName] = useState("Alex")
-  const [email, setEmail] = useState("alex@example.com")
+  // Auth / active user state (starts logged out)
+  const [name, setName] = useState("")
+  const [email, setEmail] = useState("")
   const [userId, setUserId] = useState<number | undefined>(undefined)
+  const [activeUserLabel, setActiveUserLabel] = useState("")
 
   // Accounts & selected account state
   const [accounts, setAccounts] = useState<AccountRecord[]>([])
@@ -52,109 +57,148 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
   const [summary, setSummary] = useState<AccountSummary>(EMPTY_SUMMARY)
   const [statusMessage, setStatusMessage] = useState("")
 
-  const refreshData = (
-    targetUserId: number | undefined,
-    preferredAccountId?: number,
-    mode: "single" | "multiple" = summaryMode,
-  ) => {
-    if (!targetUserId) {
-      setAccounts([])
-      setSelectedAccountId(undefined)
-      setEntries([])
-      setSummary(EMPTY_SUMMARY)
-      return
-    }
+  const loadLedgerForUser = useCallback(
+    async (
+      targetUserId: number,
+      preferredAccountId?: number,
+      mode: "single" | "multiple" = summaryMode,
+    ) => {
+      const userAccounts = await getAccountsByUser(targetUserId)
+      setAccounts(userAccounts)
 
-    const userAccounts = getAccountsByUser(targetUserId)
-    setAccounts(userAccounts)
+      const activeAccId =
+        preferredAccountId && userAccounts.some((a) => a.id === preferredAccountId)
+          ? preferredAccountId
+          : selectedAccountId && userAccounts.some((a) => a.id === selectedAccountId)
+            ? selectedAccountId
+            : userAccounts[0]?.id
 
-    const activeAccId =
-      preferredAccountId && userAccounts.some((a) => a.id === preferredAccountId)
-        ? preferredAccountId
-        : selectedAccountId && userAccounts.some((a) => a.id === selectedAccountId)
-          ? selectedAccountId
-          : userAccounts[0]?.id
+      setSelectedAccountId(activeAccId)
 
-    setSelectedAccountId(activeAccId)
+      if (activeAccId) {
+        const accountEntries = await getEntriesByAccount(activeAccId)
+        setEntries(accountEntries)
+      } else {
+        setEntries([])
+      }
 
-    if (activeAccId) {
-      setEntries(getEntriesByAccount(activeAccId))
-    } else {
-      setEntries([])
-    }
-
-    if (mode === "single") {
-      setSummary(activeAccId ? getSingleAccountSummary(activeAccId) : EMPTY_SUMMARY)
-    } else {
-      const ids = userAccounts.map((a) => a.id)
-      setSummary(getMultipleAccountsSummary(ids))
-    }
-  }
+      if (mode === "single") {
+        const singleSummary = activeAccId
+          ? await getSingleAccountSummary(activeAccId)
+          : EMPTY_SUMMARY
+        setSummary(singleSummary)
+      } else {
+        const ids = userAccounts.map((a) => a.id)
+        const multiSummary = await getMultipleAccountsSummary(ids, targetUserId)
+        setSummary(multiSummary)
+      }
+    },
+    [selectedAccountId, summaryMode],
+  )
 
   useEffect(() => {
-    try {
-      createTables()
-      const id = addUser(name, email)
-      setUserId(id)
-      refreshData(id)
-    } catch (err) {
-      console.log("Init error:", err)
-      setStatusMessage("Failed to initialize database")
+    let mounted = true
+    const init = async () => {
+      try {
+        await createTables()
+      } catch (err) {
+        console.log("DB init error:", err)
+        if (mounted) {
+          setStatusMessage("Failed to initialize database")
+        }
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    init()
+    return () => {
+      mounted = false
+    }
   }, [])
 
   useEffect(() => {
-    refreshData(userId, selectedAccountId, summaryMode)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAccountId, summaryMode])
+    if (!userId) return
+    loadLedgerForUser(userId, selectedAccountId, summaryMode).catch((err) => {
+      console.log("Refresh error:", err)
+    })
+  }, [userId, selectedAccountId, summaryMode, loadLedgerForUser])
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId),
     [accounts, selectedAccountId],
   )
 
-  const handleSaveUser = () => {
+  const handleLogin = async () => {
+    const cleanName = name.trim()
+    const cleanEmail = email.trim().toLowerCase()
+
+    if (!cleanName || !cleanEmail) {
+      setStatusMessage("Enter both name and email to sign in")
+      return
+    }
+
     try {
-      const id = addUser(name, email)
+      const id = await upsertUser(cleanName, cleanEmail)
       if (!id) {
-        setStatusMessage("Enter both name and email")
+        setStatusMessage("Could not sign in")
         return
       }
       setUserId(id)
-      refreshData(id)
-      setStatusMessage(`Saved user #${id}`)
+      setActiveUserLabel(`${cleanName} (${cleanEmail})`)
+      setStatusMessage(`Signed in as ${cleanEmail}`)
+      await loadLedgerForUser(id, undefined, summaryMode)
     } catch (err) {
-      console.log("Save user error:", err)
-      setStatusMessage("Could not save user (check duplicate email)")
+      console.log("Login error:", err)
+      setStatusMessage("Sign in failed")
     }
   }
 
-  const handleCreateAccount = () => {
+  const handleLogout = () => {
+    setUserId(undefined)
+    setActiveUserLabel("")
+    setName("")
+    setEmail("")
+    setAccounts([])
+    setSelectedAccountId(undefined)
+    setNewAccountName("")
+    setEntries([])
+    setAmountText("")
+    setDescription("")
+    setSummary(EMPTY_SUMMARY)
+    setStatusMessage("Logged out. Enter credentials for an account.")
+  }
+
+  const handleCreateAccount = async () => {
     if (!userId) {
-      setStatusMessage("Save a user first")
+      setStatusMessage("Sign in first")
       return
     }
+
+    const cleanAccountName = newAccountName.trim()
+    if (!cleanAccountName) {
+      setStatusMessage("Enter an account name")
+      return
+    }
+
     try {
-      const accId = addAccount(userId, newAccountName)
+      const accId = await addAccount(userId, cleanAccountName)
       if (!accId) {
-        setStatusMessage("Enter an account name")
+        setStatusMessage("Could not create account")
         return
       }
       setNewAccountName("")
-      refreshData(userId, accId)
-      setStatusMessage(`Created account "${newAccountName.trim()}"`)
+      await loadLedgerForUser(userId, accId, summaryMode)
+      setStatusMessage(`Created account "${cleanAccountName}"`)
     } catch (err) {
       console.log("Create account error:", err)
       setStatusMessage("Could not create account")
     }
   }
 
-  const handleAddEntry = () => {
-    if (!selectedAccountId) {
+  const handleAddEntry = async () => {
+    if (!userId || !selectedAccountId) {
       setStatusMessage("Select or create an account first")
       return
     }
+
     const parsedAmount = parseFloat(amountText)
     if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
       setStatusMessage("Enter a valid positive amount")
@@ -162,26 +206,87 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     }
 
     try {
-      const debitValue = entryType === "debit" ? parsedAmount : 0
-      const creditValue = entryType === "credit" ? parsedAmount : 0
-      addEntry(selectedAccountId, debitValue, creditValue, description || entryType.toUpperCase())
+      const debitAmount = entryType === "debit" ? parsedAmount : 0
+      const creditAmount = entryType === "credit" ? parsedAmount : 0
+      await addEntry(
+        selectedAccountId,
+        debitAmount,
+        creditAmount,
+        description || entryType.toUpperCase(),
+      )
       setAmountText("")
       setDescription("")
-      refreshData(userId, selectedAccountId)
-      setStatusMessage(`Added ${entryType} of ${parsedAmount.toFixed(2)}`)
+      await loadLedgerForUser(userId, selectedAccountId, summaryMode)
+      setStatusMessage(`Saved ${entryType} of ${parsedAmount.toFixed(2)}`)
     } catch (err) {
       console.log("Add entry error:", err)
-      setStatusMessage("Could not add entry")
+      setStatusMessage("Could not save entry")
     }
   }
 
+  // LOGIN SCREEN WHEN LOGGED OUT
+  if (!userId) {
+    return (
+      <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
+        <ScrollView
+          contentContainerStyle={[themed($scrollContent), $bottomInsets]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Text text="Sign In" preset="heading" style={themed($title)} />
+          <Text
+            text="Enter your name and email to open your accounts."
+            size="sm"
+            style={themed($mutedText)}
+          />
+
+          {statusMessage ? (
+            <Text text={statusMessage} size="xs" style={themed($statusText)} />
+          ) : null}
+
+          <View style={themed($card)}>
+            <Text text="Account Details" preset="bold" size="sm" style={themed($sectionLabel)} />
+            <TextInput
+              value={name}
+              onChangeText={setName}
+              placeholder="Full name"
+              placeholderTextColor={theme.colors.textDim}
+              style={themed($input)}
+            />
+            <TextInput
+              value={email}
+              onChangeText={setEmail}
+              placeholder="Email address"
+              placeholderTextColor={theme.colors.textDim}
+              autoCapitalize="none"
+              keyboardType="email-address"
+              style={themed($input)}
+            />
+            <Pressable onPress={handleLogin} style={themed($primaryButton)}>
+              <Text text="Continue" size="sm" style={themed($primaryButtonText)} />
+            </Pressable>
+          </View>
+        </ScrollView>
+      </Screen>
+    )
+  }
+
+  // ACCOUNT LEDGER SCREEN WHEN LOGGED IN
   return (
     <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
       <ScrollView
         contentContainerStyle={[themed($scrollContent), $bottomInsets]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text text="Account Ledger" preset="heading" style={themed($title)} />
+        <View style={$rowBetween}>
+          <View style={$flexInput}>
+            <Text text="Account Ledger" preset="heading" style={themed($title)} />
+            <Text text={activeUserLabel} size="xs" style={themed($mutedText)} />
+          </View>
+          <Pressable onPress={handleLogout} style={themed($logoutButton)}>
+            <Text text="Logout" size="xs" style={themed($logoutButtonText)} />
+          </Pressable>
+        </View>
+
         {statusMessage ? (
           <Text text={statusMessage} size="xs" style={themed($statusText)} />
         ) : null}
@@ -238,36 +343,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           </View>
         </View>
 
-        {/* 2. USER FORM */}
-        <View style={themed($card)}>
-          <Text
-            text={userId ? `User (ID #${userId})` : "User"}
-            preset="bold"
-            size="sm"
-            style={themed($sectionLabel)}
-          />
-          <TextInput
-            value={name}
-            onChangeText={setName}
-            placeholder="User name"
-            placeholderTextColor={theme.colors.textDim}
-            style={themed($input)}
-          />
-          <TextInput
-            value={email}
-            onChangeText={setEmail}
-            placeholder="User email"
-            placeholderTextColor={theme.colors.textDim}
-            autoCapitalize="none"
-            keyboardType="email-address"
-            style={themed($input)}
-          />
-          <Pressable onPress={handleSaveUser} style={themed($primaryButton)}>
-            <Text text="Save User" size="sm" style={themed($primaryButtonText)} />
-          </Pressable>
-        </View>
-
-        {/* 3. ACCOUNTS LIST & CREATE */}
+        {/* 2. ACCOUNTS LIST & CREATE */}
         <View style={themed($card)}>
           <Text text="Accounts" preset="bold" size="sm" style={themed($sectionLabel)} />
           <View style={$chipsWrap}>
@@ -303,7 +379,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           </View>
         </View>
 
-        {/* 4. ADD ENTRY FORM */}
+        {/* 3. ADD ENTRY FORM */}
         <View style={themed($card)}>
           <Text
             text={
@@ -359,7 +435,7 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           </Pressable>
         </View>
 
-        {/* 5. ENTRIES FOR SELECTED ACCOUNT */}
+        {/* 4. ENTRIES FOR SELECTED ACCOUNT */}
         <View style={themed($card)}>
           <Text
             text={`Entries (${entries.length})`}
@@ -370,23 +446,27 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
           {entries.length === 0 ? (
             <Text text="No entries for this account yet." size="xs" style={themed($mutedText)} />
           ) : (
-            entries.map((item) => (
-              <View key={item.id} style={themed($entryRow)}>
-                <View style={$flexInput}>
-                  <Text text={item.description || "Entry"} preset="bold" size="sm" />
-                  <Text text={item.created_at} size="xxs" style={themed($mutedText)} />
+            entries.map((item) => {
+              const creditVal = fromCents(item.credit_cents)
+              const debitVal = fromCents(item.debit_cents)
+              return (
+                <View key={item.id} style={themed($entryRow)}>
+                  <View style={$flexInput}>
+                    <Text text={item.description || "Entry"} preset="bold" size="sm" />
+                    <Text text={item.created_at} size="xxs" style={themed($mutedText)} />
+                  </View>
+                  <Text
+                    text={
+                      creditVal > 0
+                        ? `+${creditVal.toFixed(2)} CR`
+                        : `-${debitVal.toFixed(2)} DR`
+                    }
+                    preset="bold"
+                    size="sm"
+                  />
                 </View>
-                <Text
-                  text={
-                    item.credit > 0
-                      ? `+${item.credit.toFixed(2)} CR`
-                      : `-${item.debit.toFixed(2)} DR`
-                  }
-                  preset="bold"
-                  size="sm"
-                />
-              </View>
-            ))
+              )
+            })
           )}
         </View>
       </ScrollView>
@@ -542,6 +622,18 @@ const $secondaryButton: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
 
 const $secondaryButtonText: ThemedStyle<TextStyle> = ({ colors }) => ({
   color: colors.palette.neutral100,
+  fontWeight: "600",
+})
+
+const $logoutButton: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
+  backgroundColor: colors.palette.neutral200,
+  paddingVertical: spacing.xxs + 2,
+  paddingHorizontal: spacing.sm,
+  borderRadius: 8,
+})
+
+const $logoutButtonText: ThemedStyle<TextStyle> = ({ colors }) => ({
+  color: colors.text,
   fontWeight: "600",
 })
 
