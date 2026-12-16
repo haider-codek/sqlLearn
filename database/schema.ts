@@ -1,14 +1,17 @@
-import { database } from "./db-services"
+import { database as db } from "./db-services"
 
 export function createTables() {
-  database.execute(`
-    CREATE TABLE IF NOT EXISTS USERS (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        email TEXT NOT NULL UNIQUE
-    );`)
+    db.execute("PRAGMA foreign_keys = ON;")
 
-  database.execute(`
+    db.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE
+    );
+  `)
+
+    db.execute(`
     CREATE TABLE IF NOT EXISTS accounts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -17,7 +20,7 @@ export function createTables() {
     );
   `)
 
-  database.execute(`
+    db.execute(`
     CREATE TABLE IF NOT EXISTS entries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_id INTEGER NOT NULL,
@@ -30,5 +33,8 @@ export function createTables() {
     );
   `)
 
-  console.log("Step 3 done: tables created")
+    db.execute(`CREATE INDEX IF NOT EXISTS idx_accounts_user_id ON accounts(user_id);`)
+    db.execute(`CREATE INDEX IF NOT EXISTS idx_entries_account_id ON entries(account_id);`)
+
+    console.log("Step 3 done: tables created")
 }
