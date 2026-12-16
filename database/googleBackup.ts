@@ -128,3 +128,55 @@ export async function backupDatabaseToDrive(): Promise<void> {
 
   console.log("Auto backup completed to Google Drive!")
 }
+
+async function getRows(sql: string): Promise<any[]> {
+  const res: any = await db.executeAsync(sql)
+  return res.rows?._array ?? res.rows ?? []
+}
+
+export async function restoreDatabaseFromDrive(): Promise<void> {
+  const tables = (
+    await getRows(
+      "SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'android_metadata' ORDER BY rowid",
+    )
+  ).map((t) => t.name as string)
+
+  // Restore only into an empty database
+  for (const table of tables) {
+    const rows = await getRows(`SELECT 1 FROM "${table}" LIMIT 1`)
+    if (rows.length > 0) return
+  }
+
+  const { accessToken } = await GoogleSignin.getTokens()
+  const fileId = await findBackupFileId(accessToken)
+  if (!fileId) {
+    console.log("No backup found")
+    return
+  }
+
+  const tempPath = `${RNFS.CachesDirectoryPath}/restore.sqlite`
+  const { statusCode } = await RNFS.downloadFile({
+    fromUrl: `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+    toFile: tempPath,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  }).promise
+  if (statusCode !== 200) throw new Error(`Restore download failed (${statusCode})`)
+
+  await db.executeAsync(`ATTACH DATABASE '${tempPath}' AS backup`)
+  try {
+    await db.executeAsync("BEGIN")
+    try {
+      for (const table of tables) {
+        await db.executeAsync(`INSERT INTO main."${table}" SELECT * FROM backup."${table}"`)
+      }
+      await db.executeAsync("COMMIT")
+      console.log("Restore completed")
+    } catch (err) {
+      await db.executeAsync("ROLLBACK")
+      throw err
+    }
+  } finally {
+    await db.executeAsync("DETACH DATABASE backup")
+    await RNFS.unlink(tempPath)
+  }
+}

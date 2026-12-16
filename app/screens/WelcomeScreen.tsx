@@ -11,6 +11,7 @@ import { useSafeAreaInsetsStyle } from "@/utils/useSafeAreaInsetsStyle"
 import {
   backupDatabaseToDrive,
   configureGoogleSignIn,
+  restoreDatabaseFromDrive,
   signInWithGoogle,
   signOutGoogle,
 } from "database/googleBackup"
@@ -164,6 +165,8 @@ export const WelcomeScreen: FC = function WelcomeScreen() {
     try {
       setStatusMessage("Signing in with Google...")
       const { name: googleName, email: googleEmail } = await signInWithGoogle()
+      await restoreDatabaseFromDrive()
+
       const id = await upsertUser(googleName, googleEmail)
       if (!id) {
         setStatusMessage("Could not save Google user locally")
