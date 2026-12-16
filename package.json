@@ -57,6 +57,8 @@
     "react-native-gesture-handler": "~2.30.0",
     "react-native-keyboard-controller": "1.20.7",
     "react-native-mmkv": "3.3.3",
+    "react-native-nitro-modules": "~0.37.2",
+    "react-native-nitro-sqlite": "~10.5.0",
     "react-native-reanimated": "4.2.1",
     "react-native-safe-area-context": "~5.6.2",
     "react-native-screens": "~4.23.0",
