@@ -5,6 +5,8 @@ export interface UserRecord {
   id: number
   name: string
   email: string
+  created_at: string
+  updated_at: string
   [key: string]: SQLiteValue
 }
 
@@ -12,14 +14,16 @@ export interface AccountRecord {
   id: number
   user_id: number
   name: string
+  created_at: string
+  updated_at: string
   [key: string]: SQLiteValue
 }
 
 export interface EntryRecord {
   id: number
   account_id: number
-  debit: number
-  credit: number
+  debit_cents: number
+  credit_cents: number
   description: string | null
   created_at: string
   updated_at: string
@@ -27,149 +31,206 @@ export interface EntryRecord {
 }
 
 export interface AccountSummary {
+  total_debit_cents: number
+  total_credit_cents: number
+  active_balance_cents: number
   total_debit: number
   total_credit: number
   active_balance: number
 }
 
-type IdRow = { id: number }
-type SummaryRow = { total_debit: number; total_credit: number }
+type IdRow = { id: number; [key: string]: SQLiteValue }
+type SummaryCentsRow = {
+  total_debit_cents: number
+  total_credit_cents: number
+  [key: string]: SQLiteValue
+}
 
-export function getUsers(): UserRecord[] {
-  const res = db.execute<UserRecord>("SELECT id, name, email FROM users ORDER BY id DESC;")
+export function toCents(amount: number): number {
+  return Math.round(amount * 100)
+}
+
+export function fromCents(cents: number): number {
+  return Number((cents / 100).toFixed(2))
+}
+
+function buildSummary(totalDebitCents: number, totalCreditCents: number): AccountSummary {
+  const activeBalanceCents = totalCreditCents - totalDebitCents
+  return {
+    total_debit_cents: totalDebitCents,
+    total_credit_cents: totalCreditCents,
+    active_balance_cents: activeBalanceCents,
+    total_debit: fromCents(totalDebitCents),
+    total_credit: fromCents(totalCreditCents),
+    active_balance: fromCents(activeBalanceCents),
+  }
+}
+
+export async function getUsers(limit = 50, offset = 0): Promise<UserRecord[]> {
+  const res = await db.executeAsync<UserRecord>(
+    "SELECT id, name, email, created_at, updated_at FROM users ORDER BY id DESC LIMIT ? OFFSET ?;",
+    [limit, offset],
+  )
   return res.rows?._array ?? []
 }
 
-export function addUser(name: string, email: string): number | undefined {
+export async function upsertUser(name: string, email: string): Promise<number | undefined> {
   const normalizedEmail = email.trim().toLowerCase()
   const cleanName = name.trim()
+  if (!cleanName || !normalizedEmail) return undefined
 
-  if (!cleanName || !normalizedEmail) {
-    console.log("Name and email are required")
-    return undefined
-  }
+  let userId: number | undefined
 
-  const existing = db.execute<IdRow>("SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1;", [
-    normalizedEmail,
-  ])
-  const existingId = existing.rows?._array?.[0]?.id
+  await db.transaction(async (tx) => {
+    const existing = await tx.executeAsync<IdRow>(
+      "SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1;",
+      [normalizedEmail],
+    )
+    const existingId = existing.rows?._array?.[0]?.id
 
-  if (existingId) {
-    db.execute("UPDATE users SET name = ? WHERE id = ?;", [cleanName, existingId])
-    console.log("User already exists, reusing id:", existingId)
-    return existingId
-  }
+    if (existingId) {
+      await tx.executeAsync(
+        "UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?;",
+        [cleanName, existingId],
+      )
+      userId = existingId
+      return
+    }
 
-  db.execute("INSERT INTO users (name, email) VALUES (?, ?);", [cleanName, normalizedEmail])
-  const res = db.execute<IdRow>("SELECT last_insert_rowid() AS id;")
-  const userId = res.rows?._array?.[0]?.id
-  console.log("Added user id:", userId)
+    await tx.executeAsync("INSERT INTO users (name, email) VALUES (?, ?);", [
+      cleanName,
+      normalizedEmail,
+    ])
+    const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
+    userId = inserted.rows?._array?.[0]?.id
+  })
+
   return userId
 }
 
-export function getAccountsByUser(userId: number): AccountRecord[] {
-  const res = db.execute<AccountRecord>(
-    "SELECT id, user_id, name FROM accounts WHERE user_id = ? ORDER BY id ASC;",
+export async function getAccountsByUser(userId: number): Promise<AccountRecord[]> {
+  const res = await db.executeAsync<AccountRecord>(
+    "SELECT id, user_id, name, created_at, updated_at FROM accounts WHERE user_id = ? ORDER BY id ASC;",
     [userId],
   )
   return res.rows?._array ?? []
 }
 
-export function addAccount(userId: number, name: string): number | undefined {
+export async function addAccount(userId: number, name: string): Promise<number | undefined> {
   const cleanName = name.trim()
-  if (!cleanName) {
-    console.log("Account name is required")
-    return undefined
-  }
+  if (!cleanName) return undefined
 
-  db.execute("INSERT INTO accounts (user_id, name) VALUES (?, ?);", [userId, cleanName])
-  const res = db.execute<IdRow>("SELECT last_insert_rowid() AS id;")
-  const accountId = res.rows?._array?.[0]?.id
-  console.log("Added account id:", accountId)
+  let accountId: number | undefined
+
+  await db.transaction(async (tx) => {
+    await tx.executeAsync("INSERT INTO accounts (user_id, name) VALUES (?, ?);", [
+      userId,
+      cleanName,
+    ])
+    const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
+    accountId = inserted.rows?._array?.[0]?.id
+  })
+
   return accountId
 }
 
-export function getEntriesByAccount(accountId: number): EntryRecord[] {
-  const res = db.execute<EntryRecord>(
-    `SELECT id, account_id, debit, credit, description, created_at, updated_at
+export async function getEntriesByAccount(
+  accountId: number,
+  limit = 100,
+  offset = 0,
+): Promise<EntryRecord[]> {
+  const res = await db.executeAsync<EntryRecord>(
+    `SELECT id, account_id, debit_cents, credit_cents, description, created_at, updated_at
      FROM entries
      WHERE account_id = ?
-     ORDER BY id DESC;`,
-    [accountId],
+     ORDER BY id DESC
+     LIMIT ? OFFSET ?;`,
+    [accountId, limit, offset],
   )
   return res.rows?._array ?? []
 }
 
-export function addEntry(
+export async function addEntry(
   accountId: number,
-  debit: number,
-  credit: number,
+  debitAmount: number,
+  creditAmount: number,
   description: string,
-): number | undefined {
-  db.execute(
-    `INSERT INTO entries (account_id, debit, credit, description)
-     VALUES (?, ?, ?, ?);`,
-    [accountId, debit, credit, description.trim()],
-  )
-  const res = db.execute<IdRow>("SELECT last_insert_rowid() AS id;")
-  const entryId = res.rows?._array?.[0]?.id
-  console.log("Added entry id:", entryId, { debit, credit })
+): Promise<number | undefined> {
+  const debitCents = toCents(debitAmount)
+  const creditCents = toCents(creditAmount)
+  let entryId: number | undefined
+
+  await db.transaction(async (tx) => {
+    await tx.executeAsync(
+      `INSERT INTO entries (account_id, debit_cents, credit_cents, description)
+       VALUES (?, ?, ?, ?);`,
+      [accountId, debitCents, creditCents, description.trim()],
+    )
+    const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
+    entryId = inserted.rows?._array?.[0]?.id
+  })
+
   return entryId
 }
 
-// 1. SINGLE ACCOUNT
-export function getSingleAccountSummary(accountId: number): AccountSummary {
-  const res = db.execute<SummaryRow>(
+// 1. SINGLE ACCOUNT SUMMARY
+export async function getSingleAccountSummary(accountId: number): Promise<AccountSummary> {
+  const res = await db.executeAsync<SummaryCentsRow>(
     `SELECT
-       COALESCE(SUM(debit), 0) AS total_debit,
-       COALESCE(SUM(credit), 0) AS total_credit
+       COALESCE(SUM(debit_cents), 0) AS total_debit_cents,
+       COALESCE(SUM(credit_cents), 0) AS total_credit_cents
      FROM entries
      WHERE account_id = ?;`,
     [accountId],
   )
 
-  const row = res.rows?._array?.[0] ?? { total_debit: 0, total_credit: 0 }
-  const totalDebit = Number(row.total_debit) || 0
-  const totalCredit = Number(row.total_credit) || 0
-
-  const summary: AccountSummary = {
-    total_debit: totalDebit,
-    total_credit: totalCredit,
-    active_balance: totalCredit - totalDebit,
-  }
-
-  console.log(`Single account (${accountId}) summary:`, summary)
-  return summary
+  const row = res.rows?._array?.[0] ?? { total_debit_cents: 0, total_credit_cents: 0 }
+  return buildSummary(Number(row.total_debit_cents) || 0, Number(row.total_credit_cents) || 0)
 }
 
-// 2. MULTIPLE ACCOUNTS
-export function getMultipleAccountsSummary(accountIds: number[]): AccountSummary {
+// 2. MULTIPLE ACCOUNTS SUMMARY (scoped to userId when provided)
+export async function getMultipleAccountsSummary(
+  accountIds: number[],
+  userId?: number,
+): Promise<AccountSummary> {
   if (accountIds.length === 0) {
-    const empty = { total_debit: 0, total_credit: 0, active_balance: 0 }
-    console.log("Multiple accounts summary (empty):", empty)
-    return empty
+    return buildSummary(0, 0)
   }
 
   const placeholders = accountIds.map(() => "?").join(", ")
-  const res = db.execute<SummaryRow>(
+  const sql =
+    userId !== undefined
+      ? `SELECT
+           COALESCE(SUM(e.debit_cents), 0) AS total_debit_cents,
+           COALESCE(SUM(e.credit_cents), 0) AS total_credit_cents
+         FROM entries e
+         INNER JOIN accounts a ON a.id = e.account_id
+         WHERE a.user_id = ? AND e.account_id IN (${placeholders});`
+      : `SELECT
+           COALESCE(SUM(debit_cents), 0) AS total_debit_cents,
+           COALESCE(SUM(credit_cents), 0) AS total_credit_cents
+         FROM entries
+         WHERE account_id IN (${placeholders});`
+
+  const params: SQLiteValue[] = userId !== undefined ? [userId, ...accountIds] : accountIds
+  const res = await db.executeAsync<SummaryCentsRow>(sql, params)
+  const row = res.rows?._array?.[0] ?? { total_debit_cents: 0, total_credit_cents: 0 }
+
+  return buildSummary(Number(row.total_debit_cents) || 0, Number(row.total_credit_cents) || 0)
+}
+
+// 3. ALL ACCOUNTS SUMMARY FOR A SINGLE USER
+export async function getUserAccountsSummary(userId: number): Promise<AccountSummary> {
+  const res = await db.executeAsync<SummaryCentsRow>(
     `SELECT
-       COALESCE(SUM(debit), 0) AS total_debit,
-       COALESCE(SUM(credit), 0) AS total_credit
-     FROM entries
-     WHERE account_id IN (${placeholders});`,
-    accountIds,
+       COALESCE(SUM(e.debit_cents), 0) AS total_debit_cents,
+       COALESCE(SUM(e.credit_cents), 0) AS total_credit_cents
+     FROM entries e
+     INNER JOIN accounts a ON a.id = e.account_id
+     WHERE a.user_id = ?;`,
+    [userId],
   )
 
-  const row = res.rows?._array?.[0] ?? { total_debit: 0, total_credit: 0 }
-  const totalDebit = Number(row.total_debit) || 0
-  const totalCredit = Number(row.total_credit) || 0
-
-  const summary: AccountSummary = {
-    total_debit: totalDebit,
-    total_credit: totalCredit,
-    active_balance: totalCredit - totalDebit,
-  }
-
-  console.log(`Multiple accounts (${accountIds.join(",")}) summary:`, summary)
-  return summary
+  const row = res.rows?._array?.[0] ?? { total_debit_cents: 0, total_credit_cents: 0 }
+  return buildSummary(Number(row.total_debit_cents) || 0, Number(row.total_credit_cents) || 0)
 }
