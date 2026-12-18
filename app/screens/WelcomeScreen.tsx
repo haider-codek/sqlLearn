@@ -1,666 +1,371 @@
-import { FC, useCallback, useEffect, useMemo, useState } from "react"
-import { Pressable, ScrollView, TextInput, TextStyle, View, ViewStyle } from "react-native"
+import { FC, useCallback, useEffect, useState } from "react"
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native"
 import { GoogleSignin } from "@react-native-google-signin/google-signin"
-
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
-import { useAppTheme } from "@/theme/context"
-import { $styles } from "@/theme/styles"
-import type { ThemedStyle } from "@/theme/types"
-import { useSafeAreaInsetsStyle } from "@/utils/useSafeAreaInsetsStyle"
+import { CurrencyPickerView } from "@/components/CurrencyPickerView"
+import { BackupDetailsView } from "@/components/BackupDetailsView"
 import {
-  backupDatabaseToDrive,
-  configureGoogleSignIn,
-  restoreDatabaseFromDrive,
-  signInWithGoogle,
-  signOutGoogle,
-} from "database/googleBackup"
+  clearSession,
+  CurrencyOption,
+  formatMoney,
+  getSavedCurrency,
+  saveCurrency,
+  saveSession,
+} from "@/utils/ledgerHelpers"
+import { configureGoogleSignIn } from "database/googleBackup"
+import { cleanupDatabase, createTables } from "database/schema"
+import { upsertUser, UserRecord } from "database/queries"
 import {
-  AccountRecord,
-  AccountSummary,
-  addAccount,
-  addEntry,
-  EntryRecord,
-  fromCents,
-  getAccountsByUser,
-  getEntriesByAccount,
-  getMultipleAccountsSummary,
-  getSingleAccountSummary,
-  upsertUser,
-} from "database/queries"
-import { createTables } from "database/schema"
+  useBackupToDriveMutation,
+  useCreateAccountMutation,
+  useCreateDualEntryMutation,
+  useGetAccountsQuery,
+  useGetDriveQuotaQuery,
+  useGetEntriesQuery,
+  useGetSummaryQuery,
+  useRestoreFromDriveMutation,
+  useSetCurrencyMutation,
+} from "../redux/api/ledgerApi"
+
+type ScreenStep = "signin" | "currency" | "ledger" | "backup"
 
 const WEB_CLIENT_ID = "348989619972-vpoaq4sotma5t7hqhoi5t5918501ctrn.apps.googleusercontent.com"
 
-const EMPTY_SUMMARY: AccountSummary = {
-  total_debit_cents: 0,
-  total_credit_cents: 0,
-  active_balance_cents: 0,
-  total_debit: 0,
-  total_credit: 0,
-  active_balance: 0,
-}
+export const WelcomeScreen: FC = () => {
+  const [step, setStep] = useState<ScreenStep>("signin")
+  const [user, setUser] = useState<UserRecord | null>(null)
+  const [currency, setCurrency] = useState<CurrencyOption>(() => getSavedCurrency())
+  const [status, setStatus] = useState("")
 
-export const WelcomeScreen: FC = function WelcomeScreen() {
-  const { themed, theme } = useAppTheme()
-  const $bottomInsets = useSafeAreaInsetsStyle(["bottom"])
-
-  // Active signed-in user state
-  const [userId, setUserId] = useState<number | undefined>(undefined)
-  const [activeUserLabel, setActiveUserLabel] = useState("")
-  const [isBackingUp, setIsBackingUp] = useState(false)
-
-  // Accounts & selected account state
-  const [accounts, setAccounts] = useState<AccountRecord[]>([])
-  const [selectedAccountId, setSelectedAccountId] = useState<number | undefined>(undefined)
   const [newAccountName, setNewAccountName] = useState("")
-
-  // Entry form state
-  const [entryType, setEntryType] = useState<"credit" | "debit">("credit")
-  const [amountText, setAmountText] = useState("")
+  const [selectedAccountId, setSelectedAccountId] = useState<number | undefined>(undefined)
+  const [summaryMode, setSummaryMode] = useState<"single" | "multiple">("single")
+  const [creditText, setCreditText] = useState("")
+  const [debitText, setDebitText] = useState("")
   const [description, setDescription] = useState("")
 
-  // Entries & summary mode ("single" or "multiple")
-  const [entries, setEntries] = useState<EntryRecord[]>([])
-  const [summaryMode, setSummaryMode] = useState<"single" | "multiple">("single")
-  const [summary, setSummary] = useState<AccountSummary>(EMPTY_SUMMARY)
-  const [statusMessage, setStatusMessage] = useState("")
+  const { data: accounts = [] } = useGetAccountsQuery(user?.id ?? 0, { skip: !user?.id })
+  const activeAccountId = selectedAccountId ?? accounts[0]?.id
+  const { data: entries = [] } = useGetEntriesQuery(activeAccountId ?? 0, { skip: !activeAccountId })
+  const { data: summary } = useGetSummaryQuery(
+    {
+      mode: summaryMode,
+      userId: user?.id ?? 0,
+      accountId: activeAccountId,
+      accountIds: accounts.map((a) => a.id),
+    },
+    { skip: !user?.id },
+  )
+  const { data: quota, refetch: refetchQuota } = useGetDriveQuotaQuery(undefined, {
+    skip: !user?.id || step !== "backup",
+  })
 
-  const loadLedgerForUser = useCallback(
-    async (
-      targetUserId: number,
-      preferredAccountId?: number,
-      mode: "single" | "multiple" = summaryMode,
-    ) => {
-      const userAccounts = await getAccountsByUser(targetUserId)
-      setAccounts(userAccounts)
+  const [createAccount] = useCreateAccountMutation()
+  const [createDualEntry] = useCreateDualEntryMutation()
+  const [setCurrencyMutation] = useSetCurrencyMutation()
+  const [backupToDrive, { isLoading: isBackingUp }] = useBackupToDriveMutation()
+  const [restoreFromDrive, { isLoading: isRestoring }] = useRestoreFromDriveMutation()
 
-      const activeAccId =
-        preferredAccountId && userAccounts.some((a) => a.id === preferredAccountId)
-          ? preferredAccountId
-          : selectedAccountId && userAccounts.some((a) => a.id === selectedAccountId)
-            ? selectedAccountId
-            : userAccounts[0]?.id
+  const finishAuth = useCallback(
+    async (name: string, email: string, idToken: string | null | undefined, restored: boolean) => {
+      const { user: dbUser, isNew } = await upsertUser(name, email, getSavedCurrency())
+      saveSession({ email, name, idToken, savedAt: Date.now() })
+      setUser(dbUser)
 
-      setSelectedAccountId(activeAccId)
-
-      if (activeAccId) {
-        const accountEntries = await getEntriesByAccount(activeAccId)
-        setEntries(accountEntries)
+      if (!restored && isNew) {
+        setStep("currency")
       } else {
-        setEntries([])
-      }
-
-      if (mode === "single") {
-        const singleSummary = activeAccId
-          ? await getSingleAccountSummary(activeAccId)
-          : EMPTY_SUMMARY
-        setSummary(singleSummary)
-      } else {
-        const ids = userAccounts.map((a) => a.id)
-        const multiSummary = await getMultipleAccountsSummary(ids, targetUserId)
-        setSummary(multiSummary)
+        const chosen: CurrencyOption = {
+          code: dbUser.currency_code,
+          symbol: dbUser.currency_symbol,
+          label: dbUser.currency_code,
+        }
+        setCurrency(chosen)
+        saveCurrency(chosen)
+        setStep("ledger")
       }
     },
-    [selectedAccountId, summaryMode],
+    [],
   )
 
-  const triggerAutoBackup = useCallback(async () => {
-    try {
-      setIsBackingUp(true)
-      await backupDatabaseToDrive()
-      setStatusMessage("Backed up to Google Drive")
-    } catch (err) {
-      console.log("Auto backup error:", err)
-      setStatusMessage("Saved locally (Drive backup pending)")
-    } finally {
-      setIsBackingUp(false)
-    }
-  }, [])
-
-  // 1. Initialize SQLite + check if Google user is already signed in
   useEffect(() => {
-    let mounted = true
-    const init = async () => {
-      try {
-        configureGoogleSignIn(WEB_CLIENT_ID)
-        await createTables()
-
-        const silentRes = await GoogleSignin.signInSilently()
-        const googleUser = silentRes.data?.user
-        if (mounted && googleUser?.email) {
-          const cleanName = googleUser.name || googleUser.email.split("@")[0]
-          const id = await upsertUser(cleanName, googleUser.email)
-          if (id) {
-            setUserId(id)
-            setActiveUserLabel(`${cleanName} (${googleUser.email})`)
-            await loadLedgerForUser(id)
-          }
-        }
-      } catch (err) {
-        console.log("Init / silent sign-in skipped:", err)
+    let active = true
+    ;(async () => {
+      configureGoogleSignIn(WEB_CLIENT_ID)
+      await createTables()
+      const silent = await GoogleSignin.signInSilently()
+      const gUser = silent.data?.user
+      if (active && gUser?.email) {
+        const tokens = await GoogleSignin.getTokens().catch(() => null)
+        await finishAuth(
+          gUser.name || gUser.email.split("@")[0],
+          gUser.email,
+          tokens?.idToken,
+          true,
+        )
       }
-    }
-    init()
+    })().catch(() => {})
     return () => {
-      mounted = false
+      active = false
     }
-  }, [loadLedgerForUser])
+  }, [finishAuth])
 
-  // Refresh entries & summary when switching selected account or Single/Multiple mode
-  useEffect(() => {
-    if (!userId) return
-    loadLedgerForUser(userId, selectedAccountId, summaryMode).catch((err) => {
-      console.log("Refresh error:", err)
-    })
-  }, [userId, selectedAccountId, summaryMode, loadLedgerForUser])
-
-  const selectedAccount = useMemo(
-    () => accounts.find((a) => a.id === selectedAccountId),
-    [accounts, selectedAccountId],
-  )
-
-  // 2. Sign in with Google (auto-fills name & email into SQLite + triggers Drive backup)
-  const handleGoogleLogin = async () => {
+  const handleGoogleSignIn = async () => {
+    setStatus("")
     try {
-      setStatusMessage("Signing in with Google...")
-      const { name: googleName, email: googleEmail } = await signInWithGoogle()
-      await restoreDatabaseFromDrive()
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true })
+      const res = await GoogleSignin.signIn()
+      const gUser = res.data?.user
+      if (!gUser?.email) throw new Error("No Google email returned")
 
-      const id = await upsertUser(googleName, googleEmail)
-      if (!id) {
-        setStatusMessage("Could not save Google user locally")
-        return
-      }
-      setUserId(id)
-      setActiveUserLabel(`${googleName} (${googleEmail})`)
-      await loadLedgerForUser(id)
-      // await triggerAutoBackup()
-    } catch (err) {
-      console.log("Google login error:", err)
-      setStatusMessage("Google Sign-In failed")
-    }
-  }
-
-  // 3. Logout so another Google account can sign in
-  const handleLogout = async () => {
-    try {
-      await signOutGoogle()
-    } catch (err) {
-      console.log("Sign out warning:", err)
-    }
-    setUserId(undefined)
-    setActiveUserLabel("")
-    setAccounts([])
-    setSelectedAccountId(undefined)
-    setNewAccountName("")
-    setEntries([])
-    setAmountText("")
-    setDescription("")
-    setSummary(EMPTY_SUMMARY)
-    setStatusMessage("Signed out")
-  }
-
-  const handleCreateAccount = async () => {
-    if (!userId) {
-      setStatusMessage("Sign in first")
-      return
-    }
-
-    const cleanAccountName = newAccountName.trim()
-    if (!cleanAccountName) {
-      setStatusMessage("Enter an account name")
-      return
-    }
-
-    try {
-      const accId = await addAccount(userId, cleanAccountName)
-      if (!accId) {
-        setStatusMessage("Could not create account")
-        return
-      }
-      setNewAccountName("")
-      await loadLedgerForUser(userId, accId, summaryMode)
-      await triggerAutoBackup()
-    } catch (err) {
-      console.log("Create account error:", err)
-      setStatusMessage("Could not create account")
-    }
-  }
-
-  const handleAddEntry = async () => {
-    if (!userId || !selectedAccountId) {
-      setStatusMessage("Select or create an account first")
-      return
-    }
-
-    const parsedAmount = parseFloat(amountText)
-    if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
-      setStatusMessage("Enter a valid positive amount")
-      return
-    }
-
-    try {
-      const debitAmount = entryType === "debit" ? parsedAmount : 0
-      const creditAmount = entryType === "credit" ? parsedAmount : 0
-      await addEntry(
-        selectedAccountId,
-        debitAmount,
-        creditAmount,
-        description || entryType.toUpperCase(),
+      const restored = await restoreFromDrive().unwrap()
+      const tokens = await GoogleSignin.getTokens().catch(() => null)
+      await finishAuth(
+        gUser.name || gUser.email.split("@")[0],
+        gUser.email,
+        tokens?.idToken,
+        restored,
       )
-      setAmountText("")
-      setDescription("")
-      await loadLedgerForUser(userId, selectedAccountId, summaryMode)
-      await triggerAutoBackup()
-    } catch (err) {
-      console.log("Add entry error:", err)
-      setStatusMessage("Could not save entry")
+    } catch (e: any) {
+      setStatus(e?.message || "Google Sign-In failed")
     }
   }
 
-  // LOGGED-OUT VIEW: Google Sign-In only (no typing email/name)
-  if (!userId) {
+  const handleCurrencyChosen = async (option: CurrencyOption) => {
+    setCurrency(option)
+    saveCurrency(option)
+    if (user) {
+      await setCurrencyMutation({ userId: user.id, code: option.code, symbol: option.symbol })
+      setUser({ ...user, currency_code: option.code, currency_symbol: option.symbol, is_dirty: 1 })
+    }
+    setStep("ledger")
+  }
+
+  const handleBackupNow = async () => {
+    if (!user) return
+    const res = await backupToDrive({ user, force: true }).unwrap()
+    if (res.status === "uploaded") {
+      setUser({
+        ...user,
+        drive_file_id: res.fileId ?? user.drive_file_id,
+        last_backup_at: Date.now(),
+        is_dirty: 0,
+      })
+      setStatus("Backup uploaded to Google Drive")
+      await refetchQuota()
+    }
+  }
+
+  const handleAddDualEntry = async () => {
+    if (!user || !activeAccountId) return
+    const credit = parseFloat(creditText) || 0
+    const debit = parseFloat(debitText) || 0
+    if (credit <= 0 && debit <= 0) {
+      setStatus("Enter credit, debit, or both")
+      return
+    }
+    await createDualEntry({ userId: user.id, accountId: activeAccountId, credit, debit, description })
+    setCreditText("")
+    setDebitText("")
+    setDescription("")
+    const dirtyUser = { ...user, is_dirty: 1 }
+    setUser(dirtyUser)
+    await backupToDrive({ user: dirtyUser, force: false })
+  }
+
+  if (step === "signin" || !user) {
     return (
-      <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
-        <ScrollView
-          contentContainerStyle={[themed($scrollContent), $bottomInsets]}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Text text="Account Ledger" preset="heading" style={themed($title)} />
-          <Text
-            text="Sign in with Google to load your accounts and enable automatic Drive backup."
-            size="sm"
-            style={themed($mutedText)}
-          />
-
-          {statusMessage ? (
-            <Text text={statusMessage} size="xs" style={themed($statusText)} />
-          ) : null}
-
-          <View style={themed($card)}>
-            <Pressable onPress={handleGoogleLogin} style={themed($primaryButton)}>
-              <Text text="Continue with Google" size="sm" style={themed($primaryButtonText)} />
-            </Pressable>
-          </View>
-        </ScrollView>
+      <Screen preset="scroll">
+        <View style={styles.centerBox}>
+          <Text text="Lean Ledger" preset="heading" />
+          <Text text="Sign in with Google to restore or start fresh." size="sm" />
+          {status ? <Text text={status} size="xs" /> : null}
+          <Pressable onPress={handleGoogleSignIn} disabled={isRestoring} style={styles.primaryBtn}>
+            <Text text={isRestoring ? "Checking Drive..." : "Continue with Google"} preset="bold" />
+          </Pressable>
+        </View>
       </Screen>
     )
   }
 
-  // LOGGED-IN VIEW: Ledger + Auto Backup status + Logout
+  if (step === "currency") {
+    return (
+      <Screen preset="scroll">
+        <CurrencyPickerView selectedCode={currency.code} onSelect={handleCurrencyChosen} />
+      </Screen>
+    )
+  }
+
+  if (step === "backup") {
+    return (
+      <Screen preset="scroll">
+        <BackupDetailsView
+          email={user.email}
+          driveFileId={user.drive_file_id}
+          lastBackupAt={user.last_backup_at}
+          isDirty={Boolean(user.is_dirty)}
+          isBusy={isBackingUp}
+          quota={quota}
+          status={status}
+          onBack={() => {
+            setStatus("")
+            setStep("ledger")
+          }}
+          onBackupNow={handleBackupNow}
+          onCleanupDb={async () => {
+            await cleanupDatabase()
+            setStatus("SQLite cleaned up")
+          }}
+        />
+      </Screen>
+    )
+  }
+
   return (
-    <Screen preset="fixed" contentContainerStyle={$styles.flex1}>
-      <ScrollView
-        contentContainerStyle={[themed($scrollContent), $bottomInsets]}
-        keyboardShouldPersistTaps="handled"
-      >
-        <View style={$rowBetween}>
-          <View style={$flexInput}>
-            <Text text="Account Ledger" preset="heading" style={themed($title)} />
-            <Text text={activeUserLabel} size="xs" style={themed($mutedText)} />
+    <Screen preset="scroll">
+      <ScrollView contentContainerStyle={styles.ledgerWrap}>
+        <View style={styles.topRow}>
+          <View>
+            <Text text="Balance" size="xs" />
+            <Text
+              text={formatMoney(summary?.active_balance_cents ?? 0, currency.symbol)}
+              preset="heading"
+            />
+            <Text text={`${user.name} • ${currency.code}`} size="xxs" />
           </View>
-          <Pressable onPress={handleLogout} style={themed($logoutButton)}>
-            <Text text="Logout" size="xs" style={themed($logoutButtonText)} />
+          <View style={styles.rowGap}>
+            <Pressable
+              onPress={() => {
+                setStatus("")
+                setStep("backup")
+              }}
+              style={styles.chip}
+            >
+              <Text text="Google Backup" preset="bold" size="xs" />
+            </Pressable>
+            <Pressable
+              onPress={async () => {
+                await GoogleSignin.signOut().catch(() => {})
+                clearSession()
+                setUser(null)
+                setStep("signin")
+              }}
+              style={styles.chip}
+            >
+              <Text text="Logout" size="xs" />
+            </Pressable>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.rowGap}>
+            <Pressable onPress={() => setSummaryMode("single")}>
+              <Text text="Single" preset={summaryMode === "single" ? "bold" : "default"} />
+            </Pressable>
+            <Pressable onPress={() => setSummaryMode("multiple")}>
+              <Text text="Multiple" preset={summaryMode === "multiple" ? "bold" : "default"} />
+            </Pressable>
+          </View>
+          <Text
+            text={`Credit ${formatMoney(summary?.total_credit_cents ?? 0, currency.symbol)}  •  Debit ${formatMoney(summary?.total_debit_cents ?? 0, currency.symbol)}`}
+            size="xs"
+          />
+        </View>
+
+        <View style={styles.rowWrap}>
+          {accounts.map((acc) => (
+            <Pressable
+              key={acc.id}
+              onPress={() => setSelectedAccountId(acc.id)}
+              style={[styles.chip, acc.id === activeAccountId && styles.chipActive]}
+            >
+              <Text text={acc.name} size="xs" />
+            </Pressable>
+          ))}
+        </View>
+
+        <View style={styles.rowGap}>
+          <TextInput
+            value={newAccountName}
+            onChangeText={setNewAccountName}
+            placeholder="New account"
+            style={styles.inputFlex}
+          />
+          <Pressable
+            onPress={async () => {
+              if (!newAccountName.trim()) return
+              const id = await createAccount({ userId: user.id, name: newAccountName }).unwrap()
+              setNewAccountName("")
+              if (id) setSelectedAccountId(id)
+              const dirtyUser = { ...user, is_dirty: 1 }
+              setUser(dirtyUser)
+              await backupToDrive({ user: dirtyUser, force: false })
+            }}
+            style={styles.chip}
+          >
+            <Text text="Add" preset="bold" size="xs" />
           </Pressable>
         </View>
 
-        {isBackingUp ? (
-          <Text text="Backing up to Google Drive..." size="xs" style={themed($statusText)} />
-        ) : statusMessage ? (
-          <Text text={statusMessage} size="xs" style={themed($statusText)} />
-        ) : null}
-
-        {/* 1. SUMMARY CARD */}
-        <View style={themed($card)}>
-          <View style={$rowBetween}>
-            <Text
-              text={
-                summaryMode === "single"
-                  ? `Single Account${selectedAccount ? `: ${selectedAccount.name}` : ""}`
-                  : `All Accounts (${accounts.length})`
-              }
-              preset="bold"
-              size="sm"
-            />
-            <View style={$segmentedRow}>
-              <Pressable
-                onPress={() => setSummaryMode("single")}
-                style={themed(summaryMode === "single" ? $pillActive : $pillInactive)}
-              >
-                <Text
-                  text="Single"
-                  size="xs"
-                  style={themed(summaryMode === "single" ? $pillTextActive : $pillTextInactive)}
-                />
-              </Pressable>
-              <Pressable
-                onPress={() => setSummaryMode("multiple")}
-                style={themed(summaryMode === "multiple" ? $pillActive : $pillInactive)}
-              >
-                <Text
-                  text="Multiple"
-                  size="xs"
-                  style={themed(summaryMode === "multiple" ? $pillTextActive : $pillTextInactive)}
-                />
-              </Pressable>
-            </View>
-          </View>
-
-          <View style={$metricsRow}>
-            <View style={themed($metricBox)}>
-              <Text text="Active Balance" size="xs" style={themed($mutedText)} />
-              <Text text={summary.active_balance.toFixed(2)} preset="bold" size="lg" />
-            </View>
-            <View style={themed($metricBox)}>
-              <Text text="Total Credit" size="xs" style={themed($mutedText)} />
-              <Text text={summary.total_credit.toFixed(2)} preset="bold" size="md" />
-            </View>
-            <View style={themed($metricBox)}>
-              <Text text="Total Debit" size="xs" style={themed($mutedText)} />
-              <Text text={summary.total_debit.toFixed(2)} preset="bold" size="md" />
-            </View>
-          </View>
-        </View>
-
-        {/* 2. ACCOUNTS LIST & CREATE */}
-        <View style={themed($card)}>
-          <Text text="Accounts" preset="bold" size="sm" style={themed($sectionLabel)} />
-          <View style={$chipsWrap}>
-            {accounts.map((acc) => {
-              const isSelected = acc.id === selectedAccountId
-              return (
-                <Pressable
-                  key={acc.id}
-                  onPress={() => setSelectedAccountId(acc.id)}
-                  style={themed(isSelected ? $chipSelected : $chipDefault)}
-                >
-                  <Text
-                    text={`${acc.name} (#${acc.id})`}
-                    size="xs"
-                    style={themed(isSelected ? $pillTextActive : $pillTextInactive)}
-                  />
-                </Pressable>
-              )
-            })}
-          </View>
-
-          <View style={$inlineFormRow}>
+        <View style={styles.card}>
+          <Text text="New Entry (Credit & Debit)" preset="bold" size="sm" />
+          <View style={styles.rowGap}>
             <TextInput
-              value={newAccountName}
-              onChangeText={setNewAccountName}
-              placeholder="New account name (e.g. Wallet)"
-              placeholderTextColor={theme.colors.textDim}
-              style={[themed($input), $flexInput]}
+              value={creditText}
+              onChangeText={setCreditText}
+              placeholder="Credit (+)"
+              keyboardType="decimal-pad"
+              style={styles.inputFlex}
             />
-            <Pressable onPress={handleCreateAccount} style={themed($secondaryButton)}>
-              <Text text="Add" size="sm" style={themed($secondaryButtonText)} />
-            </Pressable>
+            <TextInput
+              value={debitText}
+              onChangeText={setDebitText}
+              placeholder="Debit (-)"
+              keyboardType="decimal-pad"
+              style={styles.inputFlex}
+            />
           </View>
-        </View>
-
-        {/* 3. ADD ENTRY FORM */}
-        <View style={themed($card)}>
-          <Text
-            text={
-              selectedAccount
-                ? `Add Entry to ${selectedAccount.name}`
-                : "Add Entry (Select an account)"
-            }
-            preset="bold"
-            size="sm"
-            style={themed($sectionLabel)}
-          />
-
-          <View style={$segmentedRow}>
-            <Pressable
-              onPress={() => setEntryType("credit")}
-              style={themed(entryType === "credit" ? $pillActive : $pillInactive)}
-            >
-              <Text
-                text="Credit (+)"
-                size="xs"
-                style={themed(entryType === "credit" ? $pillTextActive : $pillTextInactive)}
-              />
-            </Pressable>
-            <Pressable
-              onPress={() => setEntryType("debit")}
-              style={themed(entryType === "debit" ? $pillActive : $pillInactive)}
-            >
-              <Text
-                text="Debit (-)"
-                size="xs"
-                style={themed(entryType === "debit" ? $pillTextActive : $pillTextInactive)}
-              />
-            </Pressable>
-          </View>
-
-          <TextInput
-            value={amountText}
-            onChangeText={setAmountText}
-            placeholder="Amount (e.g. 250)"
-            placeholderTextColor={theme.colors.textDim}
-            keyboardType="decimal-pad"
-            style={[themed($input), $mtSm]}
-          />
           <TextInput
             value={description}
             onChangeText={setDescription}
-            placeholder="Description (e.g. Salary or Groceries)"
-            placeholderTextColor={theme.colors.textDim}
-            style={themed($input)}
+            placeholder="Description"
+            style={styles.input}
           />
-          <Pressable onPress={handleAddEntry} style={themed($primaryButton)}>
-            <Text text="Save Entry" size="sm" style={themed($primaryButtonText)} />
+          <Pressable onPress={handleAddDualEntry} style={styles.primaryBtn}>
+            <Text text="Save Entry" preset="bold" />
           </Pressable>
         </View>
 
-        {/* 4. ENTRIES FOR SELECTED ACCOUNT */}
-        <View style={themed($card)}>
-          <Text
-            text={`Entries (${entries.length})`}
-            preset="bold"
-            size="sm"
-            style={themed($sectionLabel)}
-          />
-          {entries.length === 0 ? (
-            <Text text="No entries for this account yet." size="xs" style={themed($mutedText)} />
-          ) : (
-            entries.map((item) => {
-              const creditVal = fromCents(item.credit_cents)
-              const debitVal = fromCents(item.debit_cents)
-              return (
-                <View key={item.id} style={themed($entryRow)}>
-                  <View style={$flexInput}>
-                    <Text text={item.description || "Entry"} preset="bold" size="sm" />
-                    <Text text={item.created_at} size="xxs" style={themed($mutedText)} />
-                  </View>
-                  <Text
-                    text={
-                      creditVal > 0 ? `+${creditVal.toFixed(2)} CR` : `-${debitVal.toFixed(2)} DR`
-                    }
-                    preset="bold"
-                    size="sm"
-                  />
-                </View>
-              )
-            })
-          )}
+        {status ? <Text text={status} size="xs" /> : null}
+
+        <View style={styles.card}>
+          {entries.map((item) => (
+            <View key={item.id} style={styles.entryRow}>
+              <Text text={item.description || "Entry"} size="xs" />
+              <Text
+                text={`CR ${formatMoney(item.credit_cents, currency.symbol)} · DR ${formatMoney(item.debit_cents, currency.symbol)}`}
+                size="xs"
+              />
+            </View>
+          ))}
         </View>
       </ScrollView>
     </Screen>
   )
 }
 
-const $scrollContent: ThemedStyle<ViewStyle> = ({ spacing }) => ({
-  padding: spacing.md,
-  gap: spacing.md,
-})
-
-const $title: ThemedStyle<TextStyle> = ({ spacing }) => ({
-  marginBottom: spacing.xxs,
-})
-
-const $statusText: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.tint,
-})
-
-const $mutedText: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.textDim,
-})
-
-const $sectionLabel: ThemedStyle<TextStyle> = ({ spacing }) => ({
-  marginBottom: spacing.xs,
-})
-
-const $card: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  backgroundColor: colors.palette.neutral100,
-  borderColor: colors.border,
-  borderWidth: 1,
-  borderRadius: 12,
-  padding: spacing.md,
-  gap: spacing.xs,
-})
-
-const $rowBetween: ViewStyle = {
-  flexDirection: "row",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 8,
-}
-
-const $segmentedRow: ViewStyle = {
-  flexDirection: "row",
-  gap: 8,
-}
-
-const $pillActive: ThemedStyle<ViewStyle> = ({ colors }) => ({
-  backgroundColor: colors.tint,
-  paddingHorizontal: 12,
-  paddingVertical: 6,
-  borderRadius: 8,
-})
-
-const $pillInactive: ThemedStyle<ViewStyle> = ({ colors }) => ({
-  backgroundColor: colors.palette.neutral200,
-  paddingHorizontal: 12,
-  paddingVertical: 6,
-  borderRadius: 8,
-})
-
-const $pillTextActive: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.palette.neutral100,
-  fontWeight: "600",
-})
-
-const $pillTextInactive: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.text,
-})
-
-const $metricsRow: ViewStyle = {
-  flexDirection: "row",
-  gap: 8,
-  marginTop: 4,
-}
-
-const $metricBox: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  flex: 1,
-  backgroundColor: colors.background,
-  borderRadius: 8,
-  padding: spacing.xs,
-  gap: 2,
-})
-
-const $input: ThemedStyle<TextStyle> = ({ colors, spacing }) => ({
-  backgroundColor: colors.background,
-  borderColor: colors.border,
-  borderWidth: 1,
-  borderRadius: 8,
-  paddingHorizontal: spacing.sm,
-  paddingVertical: spacing.xs,
-  color: colors.text,
-})
-
-const $flexInput: ViewStyle = {
-  flex: 1,
-}
-
-const $mtSm: ViewStyle = {
-  marginTop: 4,
-}
-
-const $inlineFormRow: ViewStyle = {
-  flexDirection: "row",
-  alignItems: "center",
-  gap: 8,
-  marginTop: 4,
-}
-
-const $chipsWrap: ViewStyle = {
-  flexDirection: "row",
-  flexWrap: "wrap",
-  gap: 8,
-}
-
-const $chipSelected: ThemedStyle<ViewStyle> = ({ colors }) => ({
-  backgroundColor: colors.tint,
-  paddingHorizontal: 10,
-  paddingVertical: 6,
-  borderRadius: 16,
-})
-
-const $chipDefault: ThemedStyle<ViewStyle> = ({ colors }) => ({
-  backgroundColor: colors.palette.neutral200,
-  paddingHorizontal: 10,
-  paddingVertical: 6,
-  borderRadius: 16,
-})
-
-const $primaryButton: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  backgroundColor: colors.tint,
-  paddingVertical: spacing.xs + 2,
-  paddingHorizontal: spacing.md,
-  borderRadius: 8,
-  alignItems: "center",
-  marginTop: 4,
-})
-
-const $primaryButtonText: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.palette.neutral100,
-  fontWeight: "600",
-})
-
-const $secondaryButton: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  backgroundColor: colors.palette.neutral800,
-  paddingVertical: spacing.xs + 2,
-  paddingHorizontal: spacing.md,
-  borderRadius: 8,
-  alignItems: "center",
-})
-
-const $secondaryButtonText: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.palette.neutral100,
-  fontWeight: "600",
-})
-
-const $logoutButton: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  backgroundColor: colors.palette.neutral200,
-  paddingVertical: spacing.xxs + 2,
-  paddingHorizontal: spacing.sm,
-  borderRadius: 8,
-})
-
-const $logoutButtonText: ThemedStyle<TextStyle> = ({ colors }) => ({
-  color: colors.text,
-  fontWeight: "600",
-})
-
-const $entryRow: ThemedStyle<ViewStyle> = ({ colors, spacing }) => ({
-  flexDirection: "row",
-  alignItems: "center",
-  justifyContent: "space-between",
-  paddingVertical: spacing.xs,
-  borderBottomWidth: 1,
-  borderBottomColor: colors.separator,
-  gap: 8,
+const styles = StyleSheet.create({
+  centerBox: { flex: 1, justifyContent: "center", padding: 24, gap: 14 },
+  ledgerWrap: { padding: 18, gap: 14 },
+  topRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" },
+  rowGap: { flexDirection: "row", gap: 8, alignItems: "center" },
+  rowWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  card: { padding: 14, borderRadius: 12, borderWidth: 1, borderColor: "#CBD5E1", gap: 10 },
+  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: "#CBD5E1" },
+  chipActive: { backgroundColor: "#DBEAFE", borderColor: "#2563EB" },
+  input: { borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 8, padding: 10 },
+  inputFlex: { flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 8, padding: 10 },
+  primaryBtn: { padding: 14, borderRadius: 10, backgroundColor: "#DBEAFE", alignItems: "center" },
+  entryRow: { flexDirection: "row", justifyContent: "space-between", paddingVertical: 4 },
 })

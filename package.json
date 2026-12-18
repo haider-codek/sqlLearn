@@ -37,6 +37,7 @@
     "@react-navigation/bottom-tabs": "^7.2.0",
     "@react-navigation/native": "^7.0.14",
     "@react-navigation/native-stack": "^7.2.0",
+    "@reduxjs/toolkit": "^2.16.0",
     "apisauce": "3.1.1",
     "date-fns": "^4.1.0",
     "expo": "55.0.5",
@@ -66,6 +67,7 @@
     "react-native-screens": "~4.23.0",
     "react-native-web": "~0.21.0",
     "react-native-worklets": "0.7.2",
+    "react-redux": "^9.3.1",
     "setimmediate": "^1.0.5"
   },
   "devDependencies": {

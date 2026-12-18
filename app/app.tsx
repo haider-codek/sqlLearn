@@ -31,6 +31,8 @@ import { ThemeProvider } from "./theme/context"
 import { customFontsToLoad } from "./theme/typography"
 import { loadDateFnsLocale } from "./utils/formatDate"
 import * as storage from "./utils/storage"
+import { Provider } from "react-redux"
+import { store } from "./redux/store"
 
 export const NAVIGATION_PERSISTENCE_KEY = "NAVIGATION_STATE"
 
@@ -93,6 +95,7 @@ export function App() {
 
   // otherwise, we're ready to render the app
   return (
+    <Provider store={store}>
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <KeyboardProvider>
         <ThemeProvider>
@@ -104,5 +107,6 @@ export function App() {
         </ThemeProvider>
       </KeyboardProvider>
     </SafeAreaProvider>
+    </Provider>
   )
 }

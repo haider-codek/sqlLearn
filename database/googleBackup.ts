@@ -2,8 +2,8 @@ import { GoogleSignin } from "@react-native-google-signin/google-signin"
 import RNFS from "react-native-fs"
 import { database as db } from "./db-services"
 
-const DB_FILENAME = "finance.sqlite"
-const BACKUP_FILENAME = "finance-backup.sqlite"
+const DB_FILENAME = "lean.sqlite"
+const BACKUP_FILENAME = "leni-backup.sqlite"
 
 // Call once when app starts
 export function configureGoogleSignIn(webClientId: string) {

@@ -1,6 +1,6 @@
 import { open } from "react-native-nitro-sqlite"
 
-export const database = open({ name: "finance.sqlite" })
+export const database = open({ name: "lean.sqlite" })
 
 // Configure pragmas once on connection startup
 database.execute("PRAGMA journal_mode = WAL;")

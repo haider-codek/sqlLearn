@@ -1,10 +1,16 @@
 import type { SQLiteValue } from "react-native-nitro-sqlite"
+import { fromCents, toCents } from "@/utils/ledgerHelpers"
 import { database as db } from "./db-services"
 
 export interface UserRecord {
   id: number
   name: string
   email: string
+  currency_code: string
+  currency_symbol: string
+  drive_file_id: string | null
+  last_backup_at: number
+  is_dirty: number
   created_at: string
   updated_at: string
   [key: string]: SQLiteValue
@@ -46,14 +52,6 @@ type SummaryCentsRow = {
   [key: string]: SQLiteValue
 }
 
-export function toCents(amount: number): number {
-  return Math.round(amount * 100)
-}
-
-export function fromCents(cents: number): number {
-  return Number((cents / 100).toFixed(2))
-}
-
 function buildSummary(totalDebitCents: number, totalCreditCents: number): AccountSummary {
   const activeBalanceCents = totalCreditCents - totalDebitCents
   return {
@@ -68,18 +66,32 @@ function buildSummary(totalDebitCents: number, totalCreditCents: number): Accoun
 
 export async function getUsers(limit = 50, offset = 0): Promise<UserRecord[]> {
   const res = await db.executeAsync<UserRecord>(
-    "SELECT id, name, email, created_at, updated_at FROM users ORDER BY id DESC LIMIT ? OFFSET ?;",
+    `SELECT id, name, email, currency_code, currency_symbol, drive_file_id, last_backup_at, is_dirty, created_at, updated_at
+     FROM users ORDER BY id DESC LIMIT ? OFFSET ?;`,
     [limit, offset],
   )
   return res.rows?._array ?? []
 }
 
-export async function upsertUser(name: string, email: string): Promise<number | undefined> {
-  const normalizedEmail = email.trim().toLowerCase()
-  const cleanName = name.trim()
-  if (!cleanName || !normalizedEmail) return undefined
+export async function getUserByEmail(email: string): Promise<UserRecord | null> {
+  const normalized = email.trim().toLowerCase()
+  const res = await db.executeAsync<UserRecord>(
+    `SELECT id, name, email, currency_code, currency_symbol, drive_file_id, last_backup_at, is_dirty, created_at, updated_at
+     FROM users WHERE LOWER(email) = ? LIMIT 1;`,
+    [normalized],
+  )
+  return res.rows?._array?.[0] ?? null
+}
 
-  let userId: number | undefined
+export async function upsertUser(
+  name: string,
+  email: string,
+  currency?: { code: string; symbol: string },
+): Promise<{ user: UserRecord; isNew: boolean }> {
+  const normalizedEmail = email.trim().toLowerCase()
+  const cleanName = name.trim() || normalizedEmail.split("@")[0]
+
+  let isNew = false
 
   await db.transaction(async (tx) => {
     const existing = await tx.executeAsync<IdRow>(
@@ -93,19 +105,40 @@ export async function upsertUser(name: string, email: string): Promise<number | 
         "UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?;",
         [cleanName, existingId],
       )
-      userId = existingId
       return
     }
 
-    await tx.executeAsync("INSERT INTO users (name, email) VALUES (?, ?);", [
-      cleanName,
-      normalizedEmail,
-    ])
-    const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
-    userId = inserted.rows?._array?.[0]?.id
+    isNew = true
+    await tx.executeAsync(
+      "INSERT INTO users (name, email, currency_code, currency_symbol) VALUES (?, ?, ?, ?);",
+      [cleanName, normalizedEmail, currency?.code ?? "USD", currency?.symbol ?? "$"],
+    )
   })
 
-  return userId
+  const user = (await getUserByEmail(normalizedEmail))!
+  return { user, isNew }
+}
+
+export async function updateUserCurrency(
+  userId: number,
+  code: string,
+  symbol: string,
+): Promise<void> {
+  await db.executeAsync(
+    "UPDATE users SET currency_code = ?, currency_symbol = ?, is_dirty = 1, updated_at = datetime('now') WHERE id = ?;",
+    [code, symbol, userId],
+  )
+}
+
+export async function markUserBackupComplete(
+  userId: number,
+  driveFileId: string,
+  timestamp: number,
+): Promise<void> {
+  await db.executeAsync(
+    "UPDATE users SET drive_file_id = ?, last_backup_at = ?, is_dirty = 0, updated_at = datetime('now') WHERE id = ?;",
+    [driveFileId, timestamp, userId],
+  )
 }
 
 export async function getAccountsByUser(userId: number): Promise<AccountRecord[]> {
@@ -129,6 +162,9 @@ export async function addAccount(userId: number, name: string): Promise<number |
     ])
     const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
     accountId = inserted.rows?._array?.[0]?.id
+    await tx.executeAsync("UPDATE users SET is_dirty = 1, updated_at = datetime('now') WHERE id = ?;", [
+      userId,
+    ])
   })
 
   return accountId
@@ -151,23 +187,29 @@ export async function getEntriesByAccount(
 }
 
 export async function addEntry(
+  userId: number,
   accountId: number,
   debitAmount: number,
   creditAmount: number,
   description: string,
 ): Promise<number | undefined> {
-  const debitCents = toCents(debitAmount)
-  const creditCents = toCents(creditAmount)
+  const debitCents = Math.max(0, toCents(debitAmount))
+  const creditCents = Math.max(0, toCents(creditAmount))
+  if (debitCents === 0 && creditCents === 0) return undefined
+
   let entryId: number | undefined
 
   await db.transaction(async (tx) => {
     await tx.executeAsync(
       `INSERT INTO entries (account_id, debit_cents, credit_cents, description)
        VALUES (?, ?, ?, ?);`,
-      [accountId, debitCents, creditCents, description.trim()],
+      [accountId, debitCents, creditCents, description.trim() || "Dual Entry"],
     )
     const inserted = await tx.executeAsync<IdRow>("SELECT last_insert_rowid() AS id;")
     entryId = inserted.rows?._array?.[0]?.id
+    await tx.executeAsync("UPDATE users SET is_dirty = 1, updated_at = datetime('now') WHERE id = ?;", [
+      userId,
+    ])
   })
 
   return entryId

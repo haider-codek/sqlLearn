@@ -8,6 +8,11 @@ export async function createTables(): Promise<void> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
+      currency_code TEXT NOT NULL DEFAULT 'USD',
+      currency_symbol TEXT NOT NULL DEFAULT '$',
+      drive_file_id TEXT,
+      last_backup_at INTEGER NOT NULL DEFAULT 0,
+      is_dirty INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -24,7 +29,6 @@ export async function createTables(): Promise<void> {
     );
   `)
 
-  // Amounts stored in integer minor units (e.g. cents) to avoid float drift
   await db.executeAsync(`
     CREATE TABLE IF NOT EXISTS entries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,4 +46,10 @@ export async function createTables(): Promise<void> {
   await db.executeAsync(
     `CREATE INDEX IF NOT EXISTS idx_entries_account_id_id ON entries(account_id, id DESC);`,
   )
+}
+
+export async function cleanupDatabase(): Promise<void> {
+  await db.executeAsync("PRAGMA wal_checkpoint(TRUNCATE);")
+  await db.executeAsync("PRAGMA optimize;")
+  await db.executeAsync("VACUUM;")
 }
