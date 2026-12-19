@@ -1,5 +1,5 @@
 import { FC, useEffect } from "react"
-import { Pressable, View, ViewStyle } from "react-native"
+import { Pressable, ViewStyle } from "react-native"
 import type { AppStackScreenProps } from "@/navigators/navigationTypes"
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
@@ -11,6 +11,10 @@ import { saveString } from "@/utils/storage"
 
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
 
+interface USERTYPE {
+  name: string | null
+  email: string
+}
 export const LoginScreen: FC<LoginScreenProps> = () => {
   // Pull in navigation via hook
   // const navigation = useNavigation()
@@ -23,6 +27,10 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
       offlineAccess: true,
     })
   }, [])
+
+  const handleUser = async ({ name, email }: USERTYPE) => {
+    console.log(name, email)
+  }
 
   const googleLogin = async () => {
     try {
@@ -39,6 +47,11 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
       if (!idToken) {
         throw new Error("Google ID token is missing")
       }
+
+      await handleUser({
+        name: response?.data?.user?.name,
+        email: response?.data?.user?.email,
+      })
     } catch (error) {}
   }
 
