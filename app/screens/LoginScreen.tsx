@@ -3,10 +3,10 @@ import { Pressable, View, ViewStyle } from "react-native"
 import type { AppStackScreenProps } from "@/navigators/navigationTypes"
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
-import { setIsLoggedIn } from "@/redux/user/userSlice"
 import { useDispatch } from "react-redux"
 import { GoogleSignin } from "@react-native-google-signin/google-signin"
 import { WEB_CLIENT_ID } from "@/utils/constants"
+import { saveString } from "@/utils/storage"
 // import { useNavigation } from "@react-navigation/native"
 
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
@@ -31,8 +31,14 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
       await GoogleSignin.signOut() // clear previous session
 
       const response = await GoogleSignin.signIn()
-      console.log(response)
-      // dispatch(setIsLoggedIn(true))
+
+      if (response.type !== "success") return
+
+      const idToken = response.data.idToken
+
+      if (!idToken) {
+        throw new Error("Google ID token is missing")
+      }
     } catch (error) {}
   }
 

@@ -1,3 +1,5 @@
+import { USER_ID } from "@/utils/keys"
+import { loadString } from "@/utils/storage"
 import { createSlice } from "@reduxjs/toolkit"
 import type { PayloadAction } from "@reduxjs/toolkit"
 
@@ -8,7 +10,7 @@ export interface UserState {
 
 // Define the initial state using that type
 const initialState: UserState = {
-  isLoggedIn: false,
+  isLoggedIn: !!loadString(USER_ID),
 }
 
 export const userSlice = createSlice({
