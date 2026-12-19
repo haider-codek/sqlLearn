@@ -19,6 +19,8 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
   useEffect(() => {
     GoogleSignin.configure({
       webClientId: WEB_CLIENT_ID,
+      scopes: ["https://www.googleapis.com/auth/drive.appdata"], // It gives your application permission to access a special hidden folder in the user's Google Drive called App Data.
+      offlineAccess: true,
     })
   }, [])
 
