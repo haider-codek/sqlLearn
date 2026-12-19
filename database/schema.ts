@@ -58,8 +58,9 @@ export async function createTables(): Promise<void> {
   )
 }
 
+// database maintenance and optimization
 export async function cleanupDatabase(): Promise<void> {
-  await db.executeAsync("PRAGMA wal_checkpoint(TRUNCATE);")
-  await db.executeAsync("PRAGMA optimize;")
-  await db.executeAsync("VACUUM;")
+  await db.executeAsync("PRAGMA wal_checkpoint(TRUNCATE);") //Before creating a backup or during database maintenance.
+  await db.executeAsync("PRAGMA optimize;") // Periodically, especially after schema changes or database usage.
+  await db.executeAsync("VACUUM;") // Occasionally, not after every database operation.
 }
