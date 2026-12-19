@@ -3,6 +3,8 @@ import { Pressable, View, ViewStyle } from "react-native"
 import type { AppStackScreenProps } from "@/navigators/navigationTypes"
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
+import { setIsLoggedIn } from "@/redux/user/userSlice"
+import { useDispatch } from "react-redux"
 // import { useNavigation } from "@react-navigation/native"
 
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
@@ -10,8 +12,9 @@ interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
 export const LoginScreen: FC<LoginScreenProps> = () => {
   // Pull in navigation via hook
   // const navigation = useNavigation()
+  const dispatch = useDispatch()
   const googleLogin = () => {
-    console.log("btn press")
+    dispatch(setIsLoggedIn(true))
   }
 
   return (
@@ -32,7 +35,7 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
           alignItems: "center",
           justifyContent: "center",
         }}
-        onPress={( ) => googleLogin()}
+        onPress={() => googleLogin()}
       >
         <Text weight="medium" size="md">
           Continue with Google

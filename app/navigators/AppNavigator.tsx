@@ -15,6 +15,8 @@ import { useAppTheme } from "@/theme/context"
 import { navigationRef, useBackButtonHandler } from "./navigationUtilities"
 import type { AppStackParamList, NavigationProps } from "./navigationTypes"
 import { LoginScreen } from "@/screens/LoginScreen"
+import { useSelector } from "react-redux"
+import { RootState } from "@/redux/store"
 
 /**
  * This is a list of all the route names that will exit the app if the back button
@@ -30,6 +32,8 @@ const AppStack = () => {
     theme: { colors },
   } = useAppTheme()
 
+  const isLoggedIn = useSelector((state: RootState) => state.user.isLoggedIn)
+
   return (
     <Stack.Navigator
       screenOptions={{
@@ -40,8 +44,11 @@ const AppStack = () => {
         },
       }}
     >
-      <Stack.Screen name="Login" component={LoginScreen} />
-      <Stack.Screen name="Welcome" component={WelcomeScreen} />
+      {!isLoggedIn ? (
+        <Stack.Screen name="Login" component={LoginScreen} />
+      ) : (
+        <Stack.Screen name="Welcome" component={WelcomeScreen} />
+      )}
       {/** 🔥 Your screens go here */}
       {/* IGNITE_GENERATOR_ANCHOR_APP_STACK_SCREENS */}
     </Stack.Navigator>
