@@ -2,10 +2,12 @@ import { configureStore } from '@reduxjs/toolkit'
 // Or from '@reduxjs/toolkit/query/react'
 import { setupListeners } from '@reduxjs/toolkit/query'
 import { ledgerApi } from '../redux/api/ledgerApi'
+import userReducer from '../redux/user/userSlice'
 
 export const store = configureStore({
   reducer: {
     // Add the generated reducer as a specific top-level slice
+    user: userReducer,
     [ledgerApi.reducerPath]: ledgerApi.reducer,
   },
   // Adding the api middleware enables caching, invalidation, polling,
