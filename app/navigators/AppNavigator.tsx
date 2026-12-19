@@ -14,6 +14,7 @@ import { useAppTheme } from "@/theme/context"
 
 import { navigationRef, useBackButtonHandler } from "./navigationUtilities"
 import type { AppStackParamList, NavigationProps } from "./navigationTypes"
+import { LoginScreen } from "@/screens/LoginScreen"
 
 /**
  * This is a list of all the route names that will exit the app if the back button
@@ -39,6 +40,7 @@ const AppStack = () => {
         },
       }}
     >
+      <Stack.Screen name="Login" component={LoginScreen} />
       <Stack.Screen name="Welcome" component={WelcomeScreen} />
       {/** 🔥 Your screens go here */}
       {/* IGNITE_GENERATOR_ANCHOR_APP_STACK_SCREENS */}
