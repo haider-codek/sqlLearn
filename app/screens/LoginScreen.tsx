@@ -7,6 +7,7 @@ import { useDispatch } from "react-redux"
 import { GoogleSignin } from "@react-native-google-signin/google-signin"
 import { WEB_CLIENT_ID } from "@/utils/constants"
 import { saveString } from "@/utils/storage"
+import { useRestoreGoogleBackupMutation } from "@/redux/googleBackup/backupApi"
 // import { useNavigation } from "@react-navigation/native"
 
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
@@ -19,6 +20,7 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
   // Pull in navigation via hook
   // const navigation = useNavigation()
   const dispatch = useDispatch()
+  const [RestoreBackup] = useRestoreGoogleBackupMutation()
 
   useEffect(() => {
     GoogleSignin.configure({
@@ -49,6 +51,7 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
       }
 
       // restore user id exist
+      await RestoreBackup().unwrap()
 
       // after restoring user calling handleUser
       await handleUser({

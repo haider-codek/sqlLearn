@@ -17,6 +17,8 @@ import type { AppStackParamList, NavigationProps } from "./navigationTypes"
 import { LoginScreen } from "@/screens/LoginScreen"
 import { useSelector } from "react-redux"
 import { RootState } from "@/redux/store"
+import { useEffect } from "react"
+import { createTables } from "database/schema"
 
 /**
  * This is a list of all the route names that will exit the app if the back button
@@ -33,6 +35,18 @@ const AppStack = () => {
   } = useAppTheme()
 
   const isLoggedIn = useSelector((state: RootState) => state.user.isLoggedIn)
+
+  useEffect(() => {
+    const initalizeTables = async () => {
+      try {
+        await createTables()
+        console.log("Table Created ✅")
+      } catch (error) {
+        console.log(error)
+      }
+    }
+    initalizeTables()
+  }, [])
 
   return (
     <Stack.Navigator
