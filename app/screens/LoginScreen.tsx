@@ -10,6 +10,10 @@ interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
 export const LoginScreen: FC<LoginScreenProps> = () => {
   // Pull in navigation via hook
   // const navigation = useNavigation()
+  const googleLogin = () => {
+    console.log("btn press")
+  }
+
   return (
     <Screen
       style={$root}
@@ -28,6 +32,7 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
           alignItems: "center",
           justifyContent: "center",
         }}
+        onPress={( ) => googleLogin()}
       >
         <Text weight="medium" size="md">
           Continue with Google
