@@ -2,6 +2,7 @@ import { configureStore } from '@reduxjs/toolkit'
 // Or from '@reduxjs/toolkit/query/react'
 import { setupListeners } from '@reduxjs/toolkit/query'
 import { ledgerApi } from '../redux/api/ledgerApi'
+import { googleApi } from '../redux/googleBackup/backupApi'
 import userReducer from '../redux/user/userSlice'
 
 export const store = configureStore({
@@ -9,11 +10,12 @@ export const store = configureStore({
     // Add the generated reducer as a specific top-level slice
     user: userReducer,
     [ledgerApi.reducerPath]: ledgerApi.reducer,
+    [googleApi.reducerPath]: googleApi.reducer,
   },
   // Adding the api middleware enables caching, invalidation, polling,
   // and other useful features of `rtk-query`.
   middleware: (getDefaultMiddleware) =>
-    getDefaultMiddleware().concat(ledgerApi.middleware),
+    getDefaultMiddleware().concat([ledgerApi.middleware, googleApi.middleware ]),
 })
 
 // optional, but required for refetchOnFocus/refetchOnReconnect behaviors
