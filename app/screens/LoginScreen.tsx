@@ -8,6 +8,7 @@ import { GoogleSignin } from "@react-native-google-signin/google-signin"
 import { WEB_CLIENT_ID } from "@/utils/constants"
 import { saveString } from "@/utils/storage"
 import { useRestoreGoogleBackupMutation } from "@/redux/googleBackup/backupApi"
+import { upsertUser } from "database/userQueries"
 // import { useNavigation } from "@react-navigation/native"
 
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
@@ -33,6 +34,8 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
 
   const handleUser = async ({ name, email, driveBackup }: USERTYPE) => {
     console.log(name, email, driveBackup)
+    const {user, isNew} = await upsertUser(name, email)
+    console.log(user,isNew)
   }
 
   const googleLogin = async () => {
@@ -60,7 +63,8 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
         email: response?.data?.user?.email,
         driveBackup: result,
       })
-    } catch (error) {}
+    } catch (error) {
+    }
   }
 
   return (
