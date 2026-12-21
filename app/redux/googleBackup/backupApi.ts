@@ -1,10 +1,27 @@
 // Need to use the React-specific entry point to import createApi
 import { BACKUP_FILENAME } from "@/utils/constants"
+import { fetchDriveWithRetry } from "@/utils/globalFunction"
 import { GoogleSignin } from "@react-native-google-signin/google-signin"
-import { createApi, fakeBaseQuery, fetchBaseQuery } from "@reduxjs/toolkit/query/react"
+import { createApi, fakeBaseQuery } from "@reduxjs/toolkit/query/react"
 import { database } from "database/db-services"
+import RNFS from "react-native-fs"
 
 // Define a service using a base URL and expected endpoints
+
+async function findBackupFileId(accessToken: string): Promise<string | null> {
+  //creates a URL-encoded search query, probably for searching a file in Google Drive.
+  const q = encodeURIComponent(`name='${BACKUP_FILENAME}' and trashed=false`)
+
+  // Retry failed Google Drive requests with a random delay (backoff)
+  const res = await await fetchDriveWithRetry(
+    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  )
+  if (!res.ok) return null
+  const json = await res.json()
+  return json.files?.[0]?.id ?? null
+}
+
 export const googleApi = createApi({
   reducerPath: "googleApi",
   baseQuery: fakeBaseQuery(),
@@ -29,15 +46,47 @@ export const googleApi = createApi({
           if ((res.rows?._array ?? []).length > 0) return { data: false }
         }
 
-        // get access token 
-        const {accessToken} = await GoogleSignin.getTokens()
+        // get access token
+        const { accessToken } = await GoogleSignin.getTokens()
         if (!accessToken) throw new Error("Missing Google access token")
 
-       //creates a URL-encoded search query, probably for searching a file in Google Drive.
-       const q = encodeURIComponent(`name='${BACKUP_FILENAME}' and trashed=false`)
+        // find backup file ID
+        const fileId = await findBackupFileId(accessToken)
+        if (!fileId) return { data: false }
 
-       // Retry failed Google Drive requests with a random delay (backoff)
+        // Temporary path for the SQLite database during the restore process.
+        const restoreDatabasePath = `${RNFS.CachesDirectoryPath}/restore.sqlite`
 
+        // Download the SQLite backup from Google Drive to a temporary local file.
+        const { statusCode } = await RNFS.downloadFile({
+          fromUrl: `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+          toFile: restoreDatabasePath,
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }).promise
+        if (statusCode !== 200) return { error: { status: statusCode, data: "Download failed" } }
+
+        //  Now SQLite can access two databases: main = current local database & backup = downloaded Google Drive database
+        await database.executeAsync(`ATTACH DATABASE '${restoreDatabasePath}' AS backup`)
+        try {
+          await database.executeAsync("BEGIN")
+          try {
+            for (const table of tables) {
+              await database.executeAsync(
+                `INSERT OR IGNORE INTO main."${table}" SELECT * FROM backup."${table}"`,
+              )
+            }
+            await database.executeAsync("COMMIT")
+            return { data: true }
+          } catch (err) {
+            await database.executeAsync("ROLLBACK")
+            throw err
+          }
+        } finally {
+          await database.executeAsync("DETACH DATABASE backup")
+
+          // Delete temporary restore.sqlite file.
+          await RNFS.unlink(restoreDatabasePath).catch(() => {})
+        }
       },
     }),
   }),
