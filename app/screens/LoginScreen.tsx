@@ -15,6 +15,7 @@ interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
 interface USERTYPE {
   name: string | null
   email: string
+  driveBackup: boolean
 }
 export const LoginScreen: FC<LoginScreenProps> = () => {
   // Pull in navigation via hook
@@ -30,8 +31,8 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
     })
   }, [])
 
-  const handleUser = async ({ name, email }: USERTYPE) => {
-    console.log(name, email)
+  const handleUser = async ({ name, email, driveBackup }: USERTYPE) => {
+    console.log(name, email, driveBackup)
   }
 
   const googleLogin = async () => {
@@ -51,12 +52,13 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
       }
 
       // restore user backup if exist
-      await RestoreBackup().unwrap()
+      const result = await RestoreBackup().unwrap()
 
       // after restoring user calling handleUser
       await handleUser({
         name: response?.data?.user?.name,
         email: response?.data?.user?.email,
+        driveBackup: result,
       })
     } catch (error) {}
   }
