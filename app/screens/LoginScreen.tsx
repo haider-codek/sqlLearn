@@ -50,7 +50,7 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
         throw new Error("Google ID token is missing")
       }
 
-      // restore user id exist
+      // restore user backup if exist
       await RestoreBackup().unwrap()
 
       // after restoring user calling handleUser
