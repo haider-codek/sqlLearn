@@ -1,5 +1,5 @@
 import { FC, useEffect } from "react"
-import { Pressable, ViewStyle } from "react-native"
+import { Pressable, StyleSheet, ViewStyle } from "react-native"
 import type { AppStackScreenProps } from "@/navigators/navigationTypes"
 import { Screen } from "@/components/Screen"
 import { Text } from "@/components/Text"
@@ -10,7 +10,8 @@ import { saveString } from "@/utils/storage"
 import { useRestoreGoogleBackupMutation } from "@/redux/googleBackup/backupApi"
 import { upsertUser } from "database/userQueries"
 // import { useNavigation } from "@react-navigation/native"
-
+import {WebView} from 'react-native-webview';
+import { mapHtml } from "@assets/mapHtml"
 interface LoginScreenProps extends AppStackScreenProps<"Login"> {}
 
 interface USERTYPE {
@@ -68,30 +69,17 @@ export const LoginScreen: FC<LoginScreenProps> = () => {
   }
 
   return (
-    <Screen
-      style={$root}
-      preset="scroll"
-      safeAreaEdges={["top"]}
-      contentContainerStyle={{ flexGrow: 1, gap: 20 }}
-    >
-      <Text weight="bold" size="xl" text="Login" />
-      <Text weight="bold" size="xl" text="Welcome to the Ledger" />
-      <Pressable
-        style={{
-          padding: 10,
-          borderRadius: 20,
-          backgroundColor: "#ffffff",
-          height: 48,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-        onPress={googleLogin}
-      >
-        <Text weight="medium" size="md">
-          Continue with Google
-        </Text>
-      </Pressable>
-    </Screen>
+    <WebView
+      style={styles.map}
+      originWhitelist={['*']}
+      source={{html: mapHtml, baseUrl: 'https://localhost'}}
+      javaScriptEnabled
+      scrollEnabled={false}
+      onMessage={e => {
+        const place = JSON.parse(e.nativeEvent.data); // {name, type, x, z}
+        console.log('Selected:', place.name);
+      }}
+    />
   )
 }
 
@@ -99,3 +87,5 @@ const $root: ViewStyle = {
   flex: 1,
   paddingHorizontal: 15,
 }
+
+const styles = StyleSheet.create({map: {flex: 1}});
