@@ -17,3 +17,43 @@ export async function fetchDriveWithRetry(
     attempt += 1
   }
 }
+interface Currency {
+  code: string
+  number: string
+  digits: number
+  currency: string
+  countries: string[]
+}
+
+let userType = "Pakistani Rupee"
+
+let currencyData: Currency[] = [
+  {
+    code: "PKR",
+    number: "586",
+    digits: 2,
+    currency: "Pakistani Rupee",
+    countries: ["Pakistan"],
+  },
+  {
+    code: "USD",
+    number: "840",
+    digits: 2,
+    currency: "US Dollar",
+    countries: ["United States"],
+  },
+]
+
+function filterCurrency(keyword: string, currencyData: Currency[]) {
+  const normalizeKeyword = keyword.trim().toLowerCase()
+  const res = currencyData.filter(
+    (data) =>
+      data.currency.toLowerCase().includes(normalizeKeyword) ||
+      data.code.toLowerCase().includes(normalizeKeyword) ||
+      data.countries.some((country) => country.toLowerCase().includes(normalizeKeyword)),
+  )
+
+  return res
+}
+
+filterCurrency(userType, currencyData)
